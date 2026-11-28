@@ -55,7 +55,7 @@ def draw(canvas,tex,v,indices,layer,weather,fog,depth_split=None,far=False):
             if layer==2:
                 rgba=sample3(tex[2],attr[:,:3])
                 if weather>0:rgba=rgba*(1-weather)+sample3(tex[3],attr[:,:3])*weather
-            elif layer==3:
+            elif layer in (3,5):
                 rgba=sample2(tex[4],attr[:,:2])
                 if weather>0:rgba=rgba*(1-weather)+sample2(tex[5],attr[:,:2])*weather
             elif layer==4:
@@ -102,7 +102,7 @@ def proxy_prefix(v,indices):
 def render(scene,exe):
     with tempfile.TemporaryDirectory() as tmp:
         path=pathlib.Path(tmp)/"cloud"
-        raw=subprocess.check_output([exe,scene,str(path)]+(["full-volume"] if os.environ.get("VC_FULL_VOLUME") else ["legacy"] if os.environ.get("VC_LEGACY") else ["no-trim"] if os.environ.get("VC_NO_TRIM") else []),text=True)
+        raw=subprocess.check_output([exe,scene,str(path)]+(["full-volume"] if os.environ.get("VC_FULL_VOLUME") else ["legacy"] if os.environ.get("VC_LEGACY") else ["no-trim"] if os.environ.get("VC_NO_TRIM") else ["no-upper"] if os.environ.get("VC_NO_UPPER") else []),text=True)
         tex=[np.fromfile(str(path)+suffix,dtype=np.uint8).reshape(shape).astype(np.float32)/255
              for suffix,shape in [(".canopy",(512,512,4)),(".extra",(512,512,4)),(".clear3d",(32,128,128,4)),(".wet3d",(32,128,128,4))]]
         if pathlib.Path(str(path)+".atlas0").exists():
@@ -116,7 +116,7 @@ def render(scene,exe):
     if os.environ.get("VC_ALPHA"):canvas.fill(0)
     for line in rows:
         cols=line.split(); layer,nv,nt=map(int,cols[:3])
-        weather=float(cols[3]) if layer in (2,3,4) else 0
+        weather=float(cols[3]) if layer in (2,3,4,5) else 0
         v=np.array([next(rows).split() for _ in range(nv)],float)
         indices=np.array([next(rows).split() for _ in range(nt)],int)
         if nt:

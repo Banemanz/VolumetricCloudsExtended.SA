@@ -66,7 +66,9 @@ old draw and fog distances, and any explicit UseAdditionalTextures setting.
 | FarHalfRes | 1 | Guarded economy mode: accumulate far volume and sufficiently expensive directional canopy prefixes at half resolution; near geometry remains native. Set 0 for full resolution. |
 | TargetProcClouds | 120 | Sky coverage in mode 2; classic cloud group count otherwise; 0 disables |
 | BadWeatherDensityMultiplier | 1.4 | Cloud density in bad weather relative to clear (0–3) |
-| MinSpawnZ / MaxSpawnZ | 450 / 800 | Cloud layer height above sea level |
+| MinSpawnZ / MaxSpawnZ | 450 / 800 | Main cloud deck height above sea level |
+| UpperCloudDensity | 0.38 | Flight-only sparse cumulus above the main deck; 0 disables, 1 increases population |
+| UpperCloudHeight | 650 | Additional seeded height variation in world units above the deck |
 | SizeScale | 1.5 | Horizontal cloud size; larger periodic formations and fewer repetitions |
 | WindMoveScale | 0.9 | Wind movement multiplier |
 | Opacity | 1 | Cloud thickness (0–2) |
@@ -856,3 +858,32 @@ benchmark also provides `--benchmark-half-reference 640 480` for the
 previous source path and nested state scope versus `--benchmark-half 640 480`.
 No PassMark-to-FPS estimate is made. See the handoff for measurements and
 limitations.
+
+
+### Sparse upper clouds and distant bandwidth (2026-11-28)
+
+The upper sky now has independently seeded, world-fixed formations above
+`MaxSpawnZ` when flying with the directional mode-2 renderer. Each uses at
+most two weighted views of a baked nine-lobe optical projection (side or
+top/bottom). They reuse the 24 formerly unused tiles of the existing atlas
+and the existing wind displacement, weather lighting, scene depth and fog;
+no new texture, noise evaluation, volumetric slice bank or ground draw.
+The upper field fades before its centre to avoid very large near-plane
+sprites. It is not a second fly-through volumetric simulation.
+Set `UpperCloudDensity=0` to restore the original sky composition;
+`FarBillboards=0` or `HybridClouds=0` also disables the new upper field.
+
+The distant-only half-resolution pass can use the conservative projection
+of the combined far-brick AABB, clipping to its homogeneous near plane.
+The full-size composite geometry/UV interpolation and scene depth test
+are unchanged; scissoring skips provably empty output pixels. The reduced
+target clear is similarly limited, with two reduced-texel guards for linear
+filtering; unsupported or uncertain paths keep the full target. The main
+near slice geometry, occupancy, optical weights, filtering, and handover
+are unchanged. Additional within-group D3D binding deduplication avoids
+repeating texture, FVF, vertex declaration and shader setters; no state
+is cached across frame or game state restoration.
+
+Synthetic previews: [above deck](docs/previews/upper_above.jpg),
+[high flight](docs/previews/upper_high.jpg), [ground](docs/previews/upper_ground.jpg).
+These use the actual baked density and geometry, not a GTA screenshot.

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <bitset>
 #include "CloudBanks.hpp"
+#include "CloudScreenBounds.hpp"
 #ifdef VC_GPU_VERTEX
 #include "CloudBankVS.hpp"
 #endif
@@ -362,7 +363,43 @@ struct DrawState {
     Values<4*33> stage;
     Values<2*14> sampler;
     unsigned calls=0,skipped=0;
-    void invalidate() {render.known.reset();stage.known.reset();sampler.known.reset();}
+    template<class T> struct Binding {
+        T value{};bool known{};
+        template<class Setter> HRESULT set(T v,Setter&& setter,unsigned& calls,unsigned& skipped) {
+            if(known&&value==v){++skipped;return S_OK;}
+            ++calls;const auto hr=setter();
+            if(SUCCEEDED(hr)){known=true;value=v;}else known=false;
+            return hr;
+        }
+    };
+    Binding<IDirect3DBaseTexture9*> textures[2];
+    Binding<IDirect3DVertexShader9*> vertexShader;
+    Binding<IDirect3DPixelShader9*> pixelShader;
+    Binding<IDirect3DVertexDeclaration9*> declaration;
+    Binding<DWORD> fvf;
+    void invalidate() {
+        render.known.reset();stage.known.reset();sampler.known.reset();
+        for(auto& t:textures)t.known=false;
+        vertexShader.known=pixelShader.known=declaration.known=fvf.known=false;
+    }
+    HRESULT texture(IDirect3DDevice9* d,DWORD stage,IDirect3DBaseTexture9* t) {
+        return textures[stage].set(t,[&]{return d->SetTexture(stage,t);},calls,skipped);
+    }
+    HRESULT vs(IDirect3DDevice9* d,IDirect3DVertexShader9* v) {
+        if(!vertexShader.known||vertexShader.value!=v)declaration.known=fvf.known=false;
+        return vertexShader.set(v,[&]{return d->SetVertexShader(v);},calls,skipped);
+    }
+    HRESULT ps(IDirect3DDevice9* d,IDirect3DPixelShader9* v) {
+        return pixelShader.set(v,[&]{return d->SetPixelShader(v);},calls,skipped);
+    }
+    HRESULT decl(IDirect3DDevice9* d,IDirect3DVertexDeclaration9* v) {
+        fvf.known=false;
+        return declaration.set(v,[&]{return d->SetVertexDeclaration(v);},calls,skipped);
+    }
+    HRESULT format(IDirect3DDevice9* d,DWORD v) {
+        declaration.known=false;
+        return fvf.set(v,[&]{return d->SetFVF(v);},calls,skipped);
+    }
     HRESULT rs(IDirect3DDevice9* d,D3DRENDERSTATETYPE st,DWORD v) {
         return render.set(unsigned(st),v,[&]{return d->SetRenderState(st,v);},calls,skipped);
     }
@@ -381,7 +418,7 @@ struct FarLayer {
     IDirect3DTexture9* texture{};
     IDirect3DSurface9* surface{};
     UINT width{},height{};
-    bool disabled{};
+    bool disabled{},limitClears=true;
     IDirect3DDevice9* capsDevice{};
     D3DCAPS9 caps{};
     StateScope snapshot;
@@ -404,7 +441,7 @@ struct FarLayer {
         width=w;height=h;return true;
     }
     template<class Draw>
-    Result render(IDirect3DDevice9* d,const D3DVIEWPORT9& vp,Draw&& draw,bool& used,const RECT* bounds=nullptr,DrawState* states=nullptr,bool* mutated=nullptr) {
+    Result render(IDirect3DDevice9* d,const D3DVIEWPORT9& vp,Draw&& draw,bool& used,const RECT* bounds=nullptr,DrawState* states=nullptr,bool* mutated=nullptr,const RECT* scissor=nullptr) {
         used=false;if(mutated)*mutated=false;
         if(disabled||vp.Width<320||vp.Height<240)return {};
         if(capsDevice!=d) {
@@ -424,6 +461,7 @@ struct FarLayer {
             const auto result=d->GetRenderTarget(i,&extra.p);
             if((SUCCEEDED(result)&&extra.p)||(FAILED(result)&&result!=D3DERR_NOTFOUND))return {};
         }
+        if(!(caps.RasterCaps&D3DPRASTERCAPS_SCISSORTEST))scissor=nullptr;
         if(!ensure(d,(vp.Width+1)/2,(vp.Height+1)/2))return {};
         capsDevice=d;
         if(!states&&!snapshot.capture(d))return {};
@@ -433,11 +471,26 @@ struct FarLayer {
         const auto ts=[&](DWORD i,D3DTEXTURESTAGESTATETYPE st,DWORD val){if(SUCCEEDED(hr))check(states?states->ts(d,i,st,val):d->SetTextureStageState(i,st,val));};
         const auto ss=[&](D3DSAMPLERSTATETYPE st,DWORD val){if(SUCCEEDED(hr))check(states?states->ss(d,0,st,val):d->SetSamplerState(0,st,val));};
         if(mutated)*mutated=true;
+        // Switching to the accumulation target may implicitly unbind it
+        // from a sampler on some drivers. Never cache across that hazard.
+        if(states)for(auto& t:states->textures)t.known=false;
         check(d->SetDepthStencilSurface(nullptr));
         if(SUCCEEDED(hr))check(d->SetRenderTarget(0,surface));
         const D3DVIEWPORT9 reducedViewport{0,0,width,height,0,1};
         if(SUCCEEDED(hr))check(d->SetViewport(&reducedViewport));
-        if(SUCCEEDED(hr))check(d->Clear(0,nullptr,D3DCLEAR_TARGET,0,1,0));
+        // The composite only samples this rectangle. Include two reduced
+        // texels on each side to cover the full linear-filter footprint,
+        // odd native dimensions, and the half-pixel raster convention.
+        D3DRECT clearRect{0,0,LONG(width),LONG(height)};
+        const auto* clearBounds=limitClears?(bounds?bounds:scissor):nullptr;
+        if(clearBounds) {
+            const double sx=double(width)/vp.Width,sy=double(height)/vp.Height;
+            clearRect={std::max(0L,LONG(std::floor((clearBounds->left-double(vp.X))*sx))-2),
+                std::max(0L,LONG(std::floor((clearBounds->top-double(vp.Y))*sy))-2),
+                std::min(LONG(width),LONG(std::ceil((clearBounds->right-double(vp.X))*sx))+2),
+                std::min(LONG(height),LONG(std::ceil((clearBounds->bottom-double(vp.Y))*sy))+2)};
+        }
+        if(SUCCEEDED(hr))check(d->Clear(clearBounds?1:0,clearBounds?&clearRect:nullptr,D3DCLEAR_TARGET,0,1,0));
         rs(D3DRS_ZENABLE,D3DZB_FALSE);
         rs(D3DRS_SEPARATEALPHABLENDENABLE,TRUE);
         rs(D3DRS_SRCBLENDALPHA,D3DBLEND_ONE);
@@ -460,9 +513,11 @@ struct FarLayer {
         }
         // Premultiplied alpha over the original colour target. The far
         // depth test preserves solid world geometry and the original viewport.
-        check(d->SetVertexShader(nullptr));check(d->SetPixelShader(nullptr));
-        check(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_TEX1));
-        check(d->SetTexture(0,texture));
+        constexpr DWORD compositeFormat=D3DFVF_XYZRHW|D3DFVF_TEX1;
+        check(states?states->vs(d,nullptr):d->SetVertexShader(nullptr));
+        check(states?states->ps(d,nullptr):d->SetPixelShader(nullptr));
+        check(states?states->format(d,compositeFormat):d->SetFVF(compositeFormat));
+        check(states?states->texture(d,0,texture):d->SetTexture(0,texture));
         rs(D3DRS_ZENABLE,D3DZB_TRUE);rs(D3DRS_ZWRITEENABLE,FALSE);
         rs(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);rs(D3DRS_FOGENABLE,FALSE);
         rs(D3DRS_ALPHATESTENABLE,FALSE);rs(D3DRS_SRCBLEND,D3DBLEND_ONE);
@@ -481,11 +536,16 @@ struct FarLayer {
         const float x=left-.5f,y=top-.5f,r=right-.5f,b=bottom-.5f,z=vp.MaxZ;
         const float u0=(left-vp.X)/vp.Width,v0=(top-vp.Y)/vp.Height,u1=(right-vp.X)/vp.Width,v1=(bottom-vp.Y)/vp.Height;
         const QuadVertex quad[]={{x,y,z,1,u0,v0},{r,y,z,1,u1,v0},{x,b,z,1,u0,v1},{r,b,z,1,u1,v1}};
+        if(scissor) {
+            check(d->SetScissorRect(scissor));
+            rs(D3DRS_SCISSORTESTENABLE,TRUE);
+        }
         if(SUCCEEDED(hr)) {
             // Never repeat a potentially partial write into the game target.
             used=true;
             check(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(QuadVertex)));
         }
+        if(scissor)rs(D3DRS_SCISSORTESTENABLE,FALSE);
         const auto restored=snapshot.restore();
         if(!restored)return restored;
         const auto vpResult=d->SetViewport(&vp);
@@ -583,6 +643,8 @@ struct GpuPasses {
     D3DVIEWPORT9 viewport{};
     std::array<banks::VertexRange,2> ranges{};
     UINT restrictedCount=0;
+    RECT farBounds{};
+    bool boundedFar=false,limitFarComposite=true;
     // Hardware clips both sides of the old far plane with complementary
     // projections. The distant pass flattens only viewport depth; XY and W
     // remain identical, so clouds never move and near scene geometry wins.
@@ -593,7 +655,7 @@ struct GpuPasses {
            projection._33<=1.f||projection._43>=0.f||std::abs(projection._13)>.0001f||std::abs(projection._23)>.0001f)return false;
         const float farClip=projection._43/(1.f-projection._33);
         if(!std::isfinite(farClip)||farClip<=0.f)return false;
-        scene=transform;distant=transform;viewport=vp;restrictedCount=0;
+        scene=transform;distant=transform;viewport=vp;restrictedCount=0;boundedFar=false;
         const float extended=std::max(farClip+100.f,2.f*r.end+farClip);
         const float a=extended/(extended-farClip),b=-a*farClip;
         distant._13=a*scene._14;distant._23=a*scene._24;distant._33=a*scene._34;distant._43=a*scene._44+b;
@@ -617,6 +679,29 @@ struct GpuPasses {
         }
         ranges={mesh.rangeFor(distantPlane),mesh.rangeFor(scenePlane)};
         restrictedCount=UINT(mesh.vertices.size());
+        boundedFar=false;
+        // Union only the contiguous far source range. Project ONE clipped
+        // box, rather than each triangle or every individual brick.
+        if(!farLayer||ranges[0].count()<1024||mesh.spans.empty())return;
+        Vec lo{1.e30f,1.e30f,1.e30f},hi{-1.e30f,-1.e30f,-1.e30f};
+        for(const auto& span:mesh.spans) {
+            if(span.end<=ranges[0].begin||span.begin>=ranges[0].end)continue;
+            lo={std::min(lo.x,span.lo.x),std::min(lo.y,span.lo.y),std::min(lo.z,span.lo.z)};
+            hi={std::max(hi.x,span.hi.x),std::max(hi.y,span.hi.y),std::max(hi.z,span.hi.z)};
+        }
+        screenBounds::Bounds b;
+        if(!screenBounds::project(lo,hi,distant.m,b))return;
+        const auto x=[&](double n){return viewport.X+(.5+.5*clamp(float(n),-1.f,1.f))*viewport.Width;};
+        const auto y=[&](double n){return viewport.Y+(.5+.5*clamp(float(n),-1.f,1.f))*viewport.Height;};
+        // Four native pixels cover bilinear support, subpixel raster
+        // precision, and conservative shader rounding. Avoid scissor
+        // state changes when less than 25% of the target can be skipped.
+        farBounds={std::max(LONG(viewport.X),LONG(std::floor(x(b.left)))-4),
+            std::max(LONG(viewport.Y),LONG(std::floor(y(b.top)))-4),
+            std::min(LONG(viewport.X+viewport.Width),LONG(std::ceil(x(b.right)))+4),
+            std::min(LONG(viewport.Y+viewport.Height),LONG(std::ceil(y(b.bottom)))+4)};
+        boundedFar=farBounds.right>farBounds.left&&farBounds.bottom>farBounds.top&&
+            double(farBounds.right-farBounds.left)*(farBounds.bottom-farBounds.top)<.75*viewport.Width*viewport.Height;
     }
     template<class Configure>
     Result draw(IDirect3DDevice9* d,UINT count,UINT triangles,DrawState* states,Configure&& configure) {
@@ -651,7 +736,8 @@ struct GpuPasses {
             if(!pass&&farLayer&&range.count()>=1024) {
                 auto* group=nestedScope?nullptr:states;
                 bool mutated=false;
-                const auto result=farLayer->render(d,viewport,draw,usedFarLayer,nullptr,group,&mutated);
+                const auto result=farLayer->render(d,viewport,draw,usedFarLayer,nullptr,group,&mutated,
+                    limitFarComposite&&boundedFar&&restrictedCount==count?&farBounds:nullptr);
                 if(!result){hr=result.hr;break;}
                 // A far-only volume needs no restoration of cloud state:
                 // the outer group snapshot will restore the game once.
@@ -704,10 +790,11 @@ inline Result drawRaw(IDirect3DDevice9* d,const std::array<IDirect3DBaseTexture9
         if(!projected)check(d->SetTransform(D3DTS_WORLD,&world),"SetTransform(WORLD)");
         if(view)check(d->SetTransform(D3DTS_VIEW,view),"SetTransform(VIEW)");
         if(projection)check(d->SetTransform(D3DTS_PROJECTION,projection),"SetTransform(PROJECTION)");
-        check(d->SetVertexShader(gpu?gpu->stream->shader:nullptr),"SetVertexShader");
-        check(d->SetPixelShader(nullptr),"SetPixelShader");
-        if(gpu)check(d->SetVertexDeclaration(gpu->stream->declaration),"SetVertexDeclaration");
-        else check(d->SetFVF(fvf),"SetFVF(clouds)");
+        auto* shader=gpu?gpu->stream->shader:nullptr;
+        check(states?states->vs(d,shader):d->SetVertexShader(shader),"SetVertexShader");
+        check(states?states->ps(d,nullptr):d->SetPixelShader(nullptr),"SetPixelShader");
+        if(gpu)check(states?states->decl(d,gpu->stream->declaration):d->SetVertexDeclaration(gpu->stream->declaration),"SetVertexDeclaration");
+        else check(states?states->format(d,fvf):d->SetFVF(fvf),"SetFVF(clouds)");
         rs(D3DRS_LIGHTING,FALSE);rs(D3DRS_SPECULARENABLE,FALSE);
         rs(D3DRS_VERTEXBLEND,D3DVBF_DISABLE);rs(D3DRS_INDEXEDVERTEXBLENDENABLE,FALSE);
         rs(D3DRS_FOGENABLE,fog?TRUE:FALSE);
@@ -734,7 +821,7 @@ inline Result drawRaw(IDirect3DDevice9* d,const std::array<IDirect3DBaseTexture9
         rs(D3DRS_TEXTUREFACTOR,D3DCOLOR_ARGB(factor,factor,factor,factor));
         const bool blend=opts.dual&&factor>0&&factor<255;
         const DWORD first=blend?0:coverage>=.5f?1:0;
-        check(d->SetTexture(0,textures[first]),"SetTexture(volume0)");
+        check(states?states->texture(d,0,textures[first]):d->SetTexture(0,textures[first]),"SetTexture(volume0)");
         for(DWORD i=0;i<(blend?2u:1u);++i) {
             ss(i,D3DSAMP_ADDRESSU,D3DTADDRESS_WRAP);ss(i,D3DSAMP_ADDRESSV,D3DTADDRESS_WRAP);
             ss(i,D3DSAMP_ADDRESSW,D3DTADDRESS_CLAMP);
@@ -748,7 +835,7 @@ inline Result drawRaw(IDirect3DDevice9* d,const std::array<IDirect3DBaseTexture9
         ts(0,D3DTSS_COLORARG1,D3DTA_TEXTURE);ts(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);
         ts(0,D3DTSS_COLORARG2,D3DTA_DIFFUSE);ts(0,D3DTSS_ALPHAARG2,D3DTA_DIFFUSE);
         if(blend) {
-            check(d->SetTexture(1,textures[1]),"SetTexture(volume1)");
+            check(states?states->texture(d,1,textures[1]):d->SetTexture(1,textures[1]),"SetTexture(volume1)");
             ts(1,D3DTSS_COLOROP,opts.blendOp);ts(1,D3DTSS_ALPHAOP,opts.blendOp);
             ts(1,D3DTSS_COLORARG0,D3DTA_TFACTOR);ts(1,D3DTSS_ALPHAARG0,D3DTA_TFACTOR);
             ts(1,D3DTSS_COLORARG1,D3DTA_TEXTURE);ts(1,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);

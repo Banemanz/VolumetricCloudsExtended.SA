@@ -14,6 +14,7 @@
 #include "common.h"
 #include "CloudD3D9.hpp"
 #include "CloudBillboards.hpp"
+#include "CloudUpper.hpp"
 #include "CloudCache.hpp"
 #include "CloudProfiler.hpp"
 #include <cstdio>
@@ -44,6 +45,10 @@ vc::d3d9::ProjectedMesh canopyProjected,bankProjected;
 vc::canopyVolume::Relief canopyRelief;
 vc::canopyVolume::Mesh canopyReliefMesh;
 vc::billboards::Atlas billboardAtlas;
+vc::upper::Field upperField;
+vc::upper::Scratch upperScratch;
+vc::d3d9::ProjectedMesh upperProjected;
+bool upperFailed=false;
 vc::banks::Mesh billboardMesh;
 vc::d3d9::ProjectedMesh billboardProjected;
 std::array<IDirect3DTexture9*,2> billboardTextures{};
@@ -80,12 +85,13 @@ void ReleaseBankTextures() {
         texture=nullptr;
     }
     for(auto& texture:billboardTextures){if(texture)texture->Release();texture=nullptr;}
-    billboardFailed=false;
+    billboardFailed=false;upperFailed=false;
     bankDevice=nullptr;bankFailed=false;bankDrawLogged=false;bankEmptyLogged=false;
 }
 void ReleaseBanks() {
     ReleaseBankTextures();
     bankVolume={};bankMesh={};bankGpuMesh={};bankProjected={};bankPrepared=false;
+    upperField={};upperScratch.mesh={};upperProjected={};
     billboardAtlas={};billboardMesh={};billboardProjected={};billboardPrepared=false;
 }
 
@@ -306,6 +312,7 @@ bool EnsureBillboards() {
     // atlas mips which could blend unrelated neighboring cells.
     billboardOptions.mip=false;
     try {
+        if(settings.upperCloudDensity>0.f)upperField.bake(settings,billboardAtlas);
         D3DFORMAT format=D3DFMT_UNKNOWN;
         const bool compact=vc::d3d9::compactFormat(bankDevice,D3DRTYPE_TEXTURE,billboardOptions.filter==D3DTEXF_LINEAR);
         const auto result=vc::d3d9::uploadPair(billboardTextures,compact,format,
@@ -531,6 +538,30 @@ bool DrawBillboards(const vc::View& view,const vc::Range& range,const vc::weathe
     if(!result){LogD3DFailure("far billboard draw",result);billboardFailed=true;return false;}
     return true;
 }
+// One inexpensive batch sharing the existing atlas; no extra device
+// objects or draw calls at ground level. Draw on the correct side of the
+// entire low deck according to the camera altitude (disjoint Z intervals).
+void DrawUpper(const vc::View& view,const vc::Range& range,const vc::weather::State& climate,
+        const vc::canopy::Light& light,const D3DMATRIX& transform,const D3DVIEWPORT9& viewport,
+        vc::RGB fog,float wx,float wy,float playerZ,vc::d3d9::DrawState& states) {
+    if(upperFailed||!upperField.ready||!billboardTextures[0]||!billboardTextures[1])return;
+    const float visibility=vc::weather::visibility(climate)*vc::weather::clearOpacity(climate);
+    if(visibility<=1.f/255.f)return;
+    try {
+        vc::upper::buildMesh(upperScratch,upperField,settings,view,range,canopyDrift,wx,wy,climate.coverage,playerZ);
+        const auto& mesh=upperScratch.mesh;
+        if(mesh.indices.empty())return;
+        auto options=billboardOptions;options.dual=false;
+        upperProjected.clip.clear();upperProjected.clip.reserve(mesh.vertices.size());
+        for(const auto& v:mesh.vertices)upperProjected.clip.push_back(vc::d3d9::clipVertex(
+            v.pos,v.u,v.v,0.f,v.alpha*(options.vertexFog?1.f:v.fog),v.fog,transform));
+        vc::d3d9::projectMesh(upperProjected,viewport,vc::banks::bankLight(light,climate),visibility,
+            mesh.indices.data(),mesh.indices.size());
+        const auto result=vc::d3d9::drawProjected(bankDevice,{billboardTextures[0],billboardTextures[0]},options,
+            upperProjected,0.f,false,fog,true,false,&states);
+        if(!result){upperFailed=true;LogD3DFailure("upper cloud draw; upper field disabled",result);states.invalidate();}
+    } catch(const std::bad_alloc&) {upperFailed=true;states.invalidate();Log("Upper cloud allocation failed; retaining main layer.");}
+}
 bool DrawBanks(RwCamera* camera,const vc::View& view,const vc::Range& range,
                const vc::weather::State& climate,const vc::canopy::Light& light,
                const D3DMATRIX& transform,const D3DMATRIX& projection,const D3DVIEWPORT9& viewport,vc::RGB fog,float handover,float playerZ,vc::d3d9::DrawState& states,const vc::banks::Lod* sharedLod=nullptr,float proxyWeight=1.f) {
@@ -734,11 +765,17 @@ void __cdecl RenderClouds() {
                         const auto* offset=RwCameraGetViewOffset(camera);
                         const float wx=window?window->x+(offset?std::abs(offset->x):0.f):1.f,
                             wy=window?window->y+(offset?std::abs(offset->y):0.f):1.f;
+                        const bool upperVisible=directional&&settings.upperCloudDensity>0.f&&
+                            vc::upper::altitudeWeight(settings,playerZ)>1.f/255.f;
+                        if(upperVisible&&view.pos.z<=settings.maxSpawnZ)
+                            DrawUpper(view,independent,climate,light,transform,viewport,fog,wx,wy,playerZ,states);
                         drawn=column<=1.f/255.f||DrawCanopy(view,independent,volumeBlend,climate,light,transform,viewport,fog,wx,wy,
                             directional?nullptr:nearVolume,states,directional?vc::canopyVolume::canopyWeight(1.f-column):1.f);
                         if(drawn&&volumeReady&&!DrawBanks(camera,view,localVolume,climate,light,transform,projection,viewport,fog,volumeBlend,playerZ,states,sharedLod,directional?vc::canopyVolume::canopyWeight(column):1.f)) {
                             bankFailed=true;Log("3D cloud draw failed; retaining full canopy from next frame.");
                         }
+                        if(drawn&&upperVisible&&!bankFailed&&view.pos.z>settings.maxSpawnZ)
+                            DrawUpper(view,independent,climate,light,transform,viewport,fog,wx,wy,playerZ,states);
                     } catch(const std::bad_alloc&) {Log("Cloud projection allocation failed.");}
                     const auto restored=cloudState.restore();
                     cloudProfiler.end(profiled,drawn&&bool(restored),playerZ,climate.coverage,volumeReady?localVolume.end:0.f,Log);

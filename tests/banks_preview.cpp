@@ -1,4 +1,5 @@
 #include "../CloudBillboards.hpp"
+#include "../CloudUpper.hpp"
 #include "../CloudCanopyVolume.hpp"
 #include <fstream>
 #include <iostream>
@@ -8,6 +9,7 @@ int main(int argc,char** argv) {
     const bool tighten=argc==3||std::string(argv[3])!="no-trim";
     const bool legacy=argc==4&&std::string(argv[3])=="legacy";
     const bool reference=argc==4&&std::string(argv[3])=="full-volume";
+    const bool noUpper=argc==4&&std::string(argv[3])=="no-upper";
     using namespace vc;
     const std::string name=argv[1],path=argv[2];
     const bool rain=name=="rain"||name=="rainflight",night=name=="night",dawn=name=="dawn"||name=="dawnmove";
@@ -15,16 +17,17 @@ int main(int argc,char** argv) {
         rain?Palette{{61,78,92},{134,145,146},{},{}}:dawn?Palette{{160,240,235},{255,174,80},{},{}}:Palette{{36,145,220},{151,220,245},{},{}};
     const Vec sun=night?Vec{0,-1,-.8f}:dawn?Vec{-.8f,-.5f,.15f}:Vec{-.65f,-.35f,.85f};
     Settings s;
+    if(noUpper)s.upperCloudDensity=0;
     if(name=="canopy")s.hybridClouds=false;
     if(name=="short")s.cloudDrawDistance=1800;
     if(name=="long")s.cloudDrawDistance=12000;
     if(name=="nobillboard"||reference)s.farBillboards=false;
     const auto climate=weather::sample({rain?8:1,rain?8:1,0,rain?1.f:0.f,0,0,0,0,false,false});
     const float pitch=name=="ground"||name=="canopy"||name=="night"||name=="rain"?.38f:
-        name=="above"?-.25f:name=="zenith"?1.4f:-.04f;
+        name=="upper"? .22f:name=="high"? .04f:name=="above"?-.25f:name=="zenith"?1.4f:-.04f;
     const Vec f=dawn?unit(Vec{.96f,-.27f,-.17f}):Vec{0,std::cos(pitch),std::sin(pitch)};
     const Vec right=unit(cross(f,{0,0,1})),up=cross(right,f);
-    View view{{-1639,1817,name=="above"?860.f:name=="flight"||name=="rainflight"?673.f:name=="entry"?535.f:name=="handover0"?443.f:name=="handover1"?490.f:name=="handover2"?570.f:name=="handover3"?632.f:30.f},right,up,f,2200,1};
+    View view{{-1639,1817,name=="upper"?760.f:name=="high"?1250.f:name=="above"?860.f:name=="flight"||name=="rainflight"?673.f:name=="entry"?535.f:name=="handover0"?443.f:name=="handover1"?490.f:name=="handover2"?570.f:name=="handover3"?632.f:30.f},right,up,f,2200,1};
     if(name=="ground"||name=="canopy"||name=="rain"||name=="night"||name=="zenith")view.pos={2266,-1271,30};
     if(name=="midair"||name=="long"||name=="short"||name=="nobillboard"){view.pos={2532.6f,-905.3f,name=="midair"?490.f:673.f};}
     if(dawn)view.pos={name=="dawn"?2164.f:2255.f,name=="dawn"?-1265.f:-1341.f,673.f};
@@ -69,6 +72,28 @@ int main(int argc,char** argv) {
         }
         for(std::size_t i=0;i<canopyMesh.indices.size();i+=3)std::cout<<canopyMesh.indices[i]<<' '<<canopyMesh.indices[i+1]<<' '<<canopyMesh.indices[i+2]<<'\n';
     };
+    billboards::Atlas atlas;
+    const bool atlasReady=s.hybridClouds&&billboards::eligible(s,r);
+    upper::Field highClouds;upper::Scratch highScratch;
+    if(atlasReady) {
+        atlas.build(s,volume);
+        if(s.upperCloudDensity>0)highClouds.bake(s,atlas);
+        save(atlas.pixels[0],".atlas0");save(atlas.pixels[1],".atlas1");
+    }
+    const auto emitUpper=[&]{
+        if(!directional||!atlasReady)return;
+        upper::buildMesh(highScratch,highClouds,s,view,r,{},480.f/510.f,270.f/510.f,climate.coverage,view.pos.z);
+        const auto& m=highScratch.mesh;if(m.indices.empty())return;
+        const auto bright=banks::bankLight(light,climate);
+        std::cout<<5<<' '<<m.vertices.size()<<' '<<m.indices.size()/3<<" 0\n";
+        for(const auto& v:m.vertices) {
+            const auto d=v.pos-view.pos;
+            std::cout<<dot(d,view.right)<<' '<<dot(d,view.up)<<' '<<dot(d,view.forward)<<' '<<v.u<<' '<<v.v<<' '<<v.w<<' '<<v.alpha*weather::visibility(climate)*weather::clearOpacity(climate)
+                <<' '<<bright.r/255.f<<' '<<bright.g/255.f<<' '<<bright.b/255.f<<' '<<v.fog<<'\n';
+        }
+        for(std::size_t i=0;i<m.indices.size();i+=3)std::cout<<m.indices[i]<<' '<<m.indices[i+1]<<' '<<m.indices[i+2]<<'\n';
+    };
+    if(view.pos.z<=s.maxSpawnZ)emitUpper();
     auto lw=canopy::layerWeights(s,climate);
     if(reference||column<=1.f/255.f){}
     else if(relief.ready)emit(4,lw.base*(directional?canopyVolume::canopyWeight(1.f-column):1.f));
@@ -80,8 +105,7 @@ int main(int argc,char** argv) {
         const auto bankLight=banks::bankLight(light,climate);
         banks::Mesh silhouettes;
         if((directional&&column<1.f-1.f/255.f)||(!directional&&billboards::farEligible(s,local))) {
-            billboards::Atlas atlas;atlas.build(s,volume);
-            save(atlas.pixels[0],".atlas0");save(atlas.pixels[1],".atlas1");
+
             billboards::buildMesh(silhouettes,s,view,local,{},atlas,480.f/510.f,270.f/510.f,climate.coverage,sharedLod);
             std::cout<<3<<' '<<silhouettes.vertices.size()<<' '<<silhouettes.indices.size()/3<<' '<<climate.coverage<<'\n';
             for(const auto& v:silhouettes.vertices) {
@@ -100,4 +124,5 @@ int main(int argc,char** argv) {
         }
         for(std::size_t i=0;i<mesh.indices.size();i+=3)std::cout<<mesh.indices[i]<<' '<<mesh.indices[i+1]<<' '<<mesh.indices[i+2]<<'\n';
     }
+    if(view.pos.z>s.maxSpawnZ)emitUpper();
 }

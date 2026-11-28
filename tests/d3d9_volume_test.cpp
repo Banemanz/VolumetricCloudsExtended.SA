@@ -512,9 +512,14 @@ int run(IDirect3DDevice9* device,const D3DCAPS9& caps) {
                 if(sceneDistance==450.f) {
                     d3d9::FarLayer half;
                     trimmed.farLayer=&half;
+                    trimmed.restrictTo(gm);
+                    trimmed.limitFarComposite=false;half.limitClears=false;
                     if(!renderHardware(trimmed))return fail("Half-resolution distant draw");
                     if(trimmed.usedFarLayer) {
                         std::vector<DWORD> reduced;if(!capture(reduced))return fail("Half-resolution readback");
+                        trimmed.limitFarComposite=true;half.limitClears=true;
+                        if(!renderHardware(trimmed)||!exact("Bounded far clear/composite",reduced))
+                            return fail("Distant composite bound changed RGB");
                         if(!renderHardware(trimmed,true)||!exact("Group-owned half-resolution volume",reduced))
                             return fail("Volume state rebind visual parity");
                         if(!trimmed.usedFarLayer)return fail("Group-owned volume unexpectedly changed path");
@@ -645,6 +650,7 @@ int run(IDirect3DDevice9* device,const D3DCAPS9& caps) {
             if(FAILED(device->Clear(1,&sentinel,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xFF008000,.1f,0)))return fail("Directional ground sentinel");
             if(FAILED(device->BeginScene())||!scope.capture(device))return fail("Directional ground begin");
             bool used=false;d3d9::DrawState cache;
+            layer.limitClears=half%2==0; // compare full and guarded regional clears
             const auto result=d3d9::drawFarProjected(device,{compactFar[0],compactFar[1]},atlasOpts,batch,.5f,
                 {90,120,160},viewport,half?&layer:nullptr,&cache,&used,half==1||half==3);
             if(!result)return fail("Directional ground draw",result.hr);

@@ -1470,3 +1470,47 @@ detection disabled (LeakSanitizer is unsupported in the container).
 First Windows build exposed MSVC C2131 on a constexpr variable inside
 a lambda; explicit clearSourceMesh overloads remove that construct
 without changing the renderer.
+
+
+## Celeron 847 airborne follow-up: upper clouds and distant bandwidth (2026-11-28)
+
+User reports ground-level FPS stable, dips only in flight; wants random
+clouds above the flat 3D deck without quality cuts. Baseline is 8226f89
+(the previous tester/MixSets detour was reverted; do not reintroduce it).
+
+- `CloudUpper.hpp`: seed-stable jittered 1350m world cells, sparse variable
+  240–450m-radius ellipsoid formations above MaxSpawnZ; continuous weather
+  admission, flight-altitude fade, distance and close-centre fade. Three
+  analytic views are baked for eight variants into slots 1000–1023 of
+  existing paired 1024² atlases; no main atlas slots changed, no new cache
+  key or format. Bake after cache read/write and before upload; device
+  reset preserves CPU field. Runtime one native projected batch, at most
+  two blended views per cloud, correct upper/lower deck order by camera Z.
+  INI defaults UpperCloudDensity=.38, UpperCloudHeight=650.
+- `CloudScreenBounds.hpp`: conservatively project union of far source spans
+  clipped to the distant homogeneous near plane, including FP error.
+  `CloudD3D9.hpp`: if at least 25% of composite area is empty and scissor
+  supported, preserve exact full-screen quad UVs, only scissor its output.
+  Guard reduced-target partial clears by 2 texels; reset in-group bindings
+  after RT switches. Cache successful texture/shader/FVF/declaration setters
+  within the already restored D3D state group only.
+- Keep the near full-resolution bank, original slice geometry, opacity,
+  density, and 70% handover exactly. Tried finer occupancy cache and GPU
+  vector bulk resize; did not reliably win CPU timing, reverted both.
+- Research: NVIDIA GPU Gems 3 ch.23 High-Speed Off-Screen Particles
+  (https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-23-high-speed-screen-particles);
+  NVIDIA GPU Gems ch.28 pipeline cost (https://developer.nvidia.com/gpugems/gpugems/part-v-performance-and-practicalities/chapter-28-graphics-pipeline-performance);
+  Microsoft D3D9 Clear and scissor documentation. Avoid depth-buffer
+  copies/readbacks, extra per-brick draws or lowering near-slice resolution.
+- Portable tests: original 5 suites plus upper_tests; original source
+  geometry parity tests unchanged. 1440 varied views averaged 15.12 and
+  peaked at 32 upper triangles; mean mesh preparation ~1.86 us on Linux
+  host, not the Celeron. Verified original atlas slots/gutters, deterministic
+  world position, unwrapped drift, altitude and disabled cases; 200k
+  random projection points covered. 640x360 software render: upper scene
+  14 tris, 3299 fragments vs 4998 main tris / 4,028,075 fragments incl.
+  far composite; high scene 14 tris/3297 fragments. Ground preview identical
+  hashes with upper field enabled. Windows D3D9 tests exercise bounded vs
+  unbounded clears/composite and state dedup parity; actual Celeron FPS
+  requires the tester. No promise of identical new upper visuals (they are
+  a deliberate addition), or guaranteed speedup on every driver.

@@ -56,6 +56,7 @@ struct Settings {
     int renderMode = 2, puffsPerCloud = 5; // 0: crossed, 1: clustered, 2: connected 3D cloud bank + canopy
     float cumulusDensity = .95f, cumulusContrast = .65f, cumulusRimStrength = .85f;
     bool hybridClouds = true; // mode 2: continuous 3D density layer
+    float upperCloudDensity = .38f, upperCloudHeight = 650.f; // sparse upper flight clouds
     float cumulusNightLight = 1.f;
     float interiorHaze = .85f; // near-cloud density visibility in mode 2
     int cumulusDetail = 0; // 0: economy, 1: higher texture detail
@@ -90,6 +91,7 @@ inline bool boolean(const std::string& s, bool& v) {
     X(MinSpawnZ,minSpawnZ,-500.f,5000.f) X(MaxSpawnZ,maxSpawnZ,-500.f,6000.f) \
     X(SpawnRadiusMin,spawnRadiusMin,0.f,20000.f) X(SpawnRadiusMax,spawnRadiusMax,50.f,20000.f) \
     X(CloudDrawDistance,cloudDrawDistance,300.f,12000.f) X(CloudFogStart,cloudFogStart,0.f,12000.f) X(CloudFogEnd,cloudFogEnd,0.f,12000.f) \
+    X(UpperCloudDensity,upperCloudDensity,0.f,1.f) X(UpperCloudHeight,upperCloudHeight,0.f,2000.f) \
     X(BillboardStartDistance,billboardStartDistance,5000.f,12000.f) X(BillboardStartRatio,billboardStartRatio,.5f,.95f) \
     X(RenderMaxDist,renderMaxDist,100.f,20000.f) X(RespawnMaxDist,respawnMaxDist,150.f,25000.f) \
     X(WindMoveScale,windMoveScale,0.f,50.f) X(MinSpacing2D,minSpacing2D,0.f,2000.f) \
@@ -165,6 +167,8 @@ inline void write(std::ostream& out, const Settings& c) {
     FIELD(BadWeatherDensityMultiplier,badWeatherDensityMultiplier,"How much more cloud cover appears in bad weather (1 = unchanged; 0 = none).")
     FIELD(MinSpawnZ,minSpawnZ,"Bottom of the cloud layer above sea level.")
     FIELD(MaxSpawnZ,maxSpawnZ,"Top of the cloud layer above sea level. Must be higher than the bottom.")
+    FIELD(UpperCloudDensity,upperCloudDensity,"Mode 2: scattered clouds above MaxSpawnZ during flight (0 = off, 0.38 = sparse).")
+    FIELD(UpperCloudHeight,upperCloudHeight,"Extra random height variation above the main deck (world units).")
     FIELD(SizeScale,sizeScale,"Horizontal pattern scale (1 = original, 1.5 = broader, fewer formations).")
     FIELD(WindMoveScale,windMoveScale,"How fast clouds drift with the game's wind (0 = stationary).")
     FIELD(Opacity,opacity,"Overall cloud thickness (0 = invisible, 1 = normal, 2 = thicker).")
