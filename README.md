@@ -887,3 +887,8 @@ is cached across frame or game state restoration.
 Synthetic previews: [above deck](docs/previews/upper_above.jpg),
 [high flight](docs/previews/upper_high.jpg), [ground](docs/previews/upper_ground.jpg).
 These use the actual baked density and geometry, not a GTA screenshot.
+
+To reproduce the composite-area sweep on Linux:
+`g++ -std=c++17 -O3 tests/far_bounds_benchmark.cpp -o boundsbench && ./boundsbench`.
+The sweep estimates skipped **destination pixels**, not FPS. The native
+D3D9 test compares bounded vs full clear/composite with exact RGB readback.

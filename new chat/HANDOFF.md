@@ -1514,3 +1514,26 @@ clouds above the flat 3D deck without quality cuts. Baseline is 8226f89
   unbounded clears/composite and state dedup parity; actual Celeron FPS
   requires the tester. No promise of identical new upper visuals (they are
   a deliberate addition), or guaranteed speedup on every driver.
+
+- Additional 480-view sweep per altitude / scene far distance in
+  `tests/far_bounds_benchmark.cpp` (standalone g++ -O3): average full-size
+  composite destination pixels skipped among eligible far passes at
+  Z635: 27.3% for scene far=450 and 81.9% for far=2200; Z800: 45.0%
+  and 83.5%; Z1000: 55.9% and 80.5%; Z1250: 59.1% and 76.4%.
+  Max 94.4% in this sweep. These are destination area estimates, not
+  total GPU fragment count, measured FPS or guaranteed hardware savings;
+  scissor implementation timing is device-specific.
+- A later row-interval frustum rejection experiment was also discarded:
+  repeated host timings were within noise for the GPU-source path, despite
+  small high-altitude CPU-source gains. Retain exact original source mesh.
+- Windows build run 39 (commit 1674fa5) passed all seven suites, including
+  actual D3D9 pure-device rendering/readback: three bounded-vs-unbounded
+  volume tests each had **0 differing RGB pixels**; scoped binding/state
+  test had 0 differing pixels and sent 116 of 642 tracked setters (526
+  skipped). Ground proxy partial/full-clear parity also passed.
+  640x480 CI synthetic D3D9 half-reference vs optimized median passing
+  samples: at Z443 clear 945443 -> 817443; Z635 clear 2204995 -> 2154435;
+  Z1000 clear 552932 -> 448005. This is the aggregate existing optimized
+  path versus its reference, not an isolated new-feature timing comparison;
+  CI driver/host is not the target Celeron. Build includes ASI, default INI
+  and compatible cache. Three-file tester ZIP uses defaults renamed .ini.
