@@ -1,6 +1,6 @@
-#include "../CloudBillboards.hpp"
-#include "../CloudUpper.hpp"
-#include "../CloudCanopyVolume.hpp"
+#include "../src/CloudBillboards.hpp"
+#include "../src/CloudUpper.hpp"
+#include "../src/CloudCanopyVolume.hpp"
 #include <fstream>
 #include <iostream>
 #include <string>

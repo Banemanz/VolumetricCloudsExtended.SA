@@ -1,4 +1,4 @@
-#include "../Canopy.hpp"
+#include "../src/Canopy.hpp"
 #include <chrono>
 #include <cstring>
 #include <iostream>

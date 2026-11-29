@@ -1,5 +1,5 @@
-#include "../CloudBillboards.hpp"
-#include "../CloudCanopyVolume.hpp"
+#include "../src/CloudBillboards.hpp"
+#include "../src/CloudCanopyVolume.hpp"
 #include <iostream>
 #include <chrono>
 #include <cstring>

@@ -18,13 +18,13 @@ if(WIN32 AND (BUILD_ASI OR BUILD_TESTING))
     if(CLOUD_FXC)
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankVS.hpp"
-            COMMAND "${CLOUD_FXC}" /nologo /T vs_2_0 /E main /O3 /Fh "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankVS.hpp" /Vn cloudBankVS "${CMAKE_CURRENT_SOURCE_DIR}/CloudBankVS.hlsl"
-            DEPENDS CloudBankVS.hlsl VERBATIM)
+            COMMAND "${CLOUD_FXC}" /nologo /T vs_2_0 /E main /O3 /Fh "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankVS.hpp" /Vn cloudBankVS "${CMAKE_CURRENT_SOURCE_DIR}/src/CloudBankVS.hlsl"
+            DEPENDS src/CloudBankVS.hlsl VERBATIM)
         add_custom_target(cloud_bank_shader DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankVS.hpp")
         if(BUILD_TESTING)
             add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankReferenceVS.hpp"
-                COMMAND "${CLOUD_FXC}" /nologo /T vs_2_0 /E main /O3 /D VC_REFERENCE_VERTEX=1 /Fh "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankReferenceVS.hpp" /Vn cloudBankReferenceVS "${CMAKE_CURRENT_SOURCE_DIR}/CloudBankVS.hlsl"
-                DEPENDS CloudBankVS.hlsl VERBATIM)
+                COMMAND "${CLOUD_FXC}" /nologo /T vs_2_0 /E main /O3 /D VC_REFERENCE_VERTEX=1 /Fh "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankReferenceVS.hpp" /Vn cloudBankReferenceVS "${CMAKE_CURRENT_SOURCE_DIR}/src/CloudBankVS.hlsl"
+                DEPENDS src/CloudBankVS.hlsl VERBATIM)
             add_custom_target(cloud_bank_reference_shader DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/CloudBankReferenceVS.hpp")
         endif()
     else()
@@ -48,7 +48,20 @@ if(BUILD_ASI)
     if(NOT EXISTS "${PLUGIN_SDK_LIB}")
         message(FATAL_ERROR "Build Plugin-SDK Release first: ${PLUGIN_SDK_LIB}")
     endif()
-    add_library(VolumetricCloudsExtended SHARED main.cpp CloudCore.hpp CloudWeather.hpp Canopy.hpp CloudBanks.hpp CloudBillboards.hpp CloudUpper.hpp CloudScreenBounds.hpp CloudCanopyVolume.hpp CloudCache.hpp CloudD3D9.hpp CloudProfiler.hpp)
+    add_library(VolumetricCloudsExtended SHARED
+        src/main.cpp
+        src/CloudCore.hpp
+        src/CloudWeather.hpp
+        src/Canopy.hpp
+        src/CloudBanks.hpp
+        src/CloudBillboards.hpp
+        src/CloudUpper.hpp
+        src/CloudScreenBounds.hpp
+        src/CloudCanopyVolume.hpp
+        src/CloudCache.hpp
+        src/CloudD3D9.hpp
+        src/CloudProfiler.hpp
+    )
     enable_cloud_vertex_shader(VolumetricCloudsExtended)
     target_compile_features(VolumetricCloudsExtended PRIVATE cxx_std_23)
     target_compile_definitions(VolumetricCloudsExtended PRIVATE
