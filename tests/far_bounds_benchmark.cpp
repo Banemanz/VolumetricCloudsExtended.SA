@@ -1,5 +1,5 @@
-#include "../CloudScreenBounds.hpp"
-#include "../CloudCanopyVolume.hpp"
+#include "../src/CloudScreenBounds.hpp"
+#include "../src/CloudCanopyVolume.hpp"
 #include <iostream>
 using namespace vc;
 // Build with g++ -std=c++17 -O3 tests/far_bounds_benchmark.cpp -o boundsbench

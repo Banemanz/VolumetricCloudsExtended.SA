@@ -1,7 +1,7 @@
 // Standalone source-mesh stress test, NOT an emulation of GTA or an HD2000.
 // Run on one logical CPU, optionally alongside --scene-load on that core.
-#include "../CloudCanopyVolume.hpp"
-#include "../CloudBillboards.hpp"
+#include "../src/CloudCanopyVolume.hpp"
+#include "../src/CloudBillboards.hpp"
 #include <chrono>
 #include <iostream>
 #include <string>

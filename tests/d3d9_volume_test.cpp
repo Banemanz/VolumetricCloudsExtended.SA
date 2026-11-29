@@ -1,10 +1,10 @@
 // This test uses the actual plugin's D3D9 upload, FVF, sampler and draw path.
 // It does NOT mock a device or emulate the rasterizer. If the machine has
 // no usable D3D9 device, CTest marks it skipped (not passed).
-#include "../CloudD3D9.hpp"
-#include "../CloudBillboards.hpp"
-#include "../CloudCanopyVolume.hpp"
-#include "../CloudProfiler.hpp"
+#include "../src/CloudD3D9.hpp"
+#include "../src/CloudBillboards.hpp"
+#include "../src/CloudCanopyVolume.hpp"
+#include "../src/CloudProfiler.hpp"
 #include <windows.h>
 #include <cstdio>
 #include <cmath>

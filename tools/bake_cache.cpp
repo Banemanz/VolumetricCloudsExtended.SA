@@ -1,6 +1,6 @@
 // Build-time tool: generate the exact default schematic for distribution.
 // The ASI will regenerate if any relevant INI setting is customized.
-#include "../CloudCache.hpp"
+#include "../src/CloudCache.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>

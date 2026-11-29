@@ -2,7 +2,7 @@
 // with -I<checkout>. Compare hashes only under identical compiler/FP flags.
 // Economy density is deliberately held constant to isolate the geometry
 // path from baking while changing sampling detail and draw range.
-#include "CloudBillboards.hpp"
+#include "../src/CloudBillboards.hpp"
 #include <chrono>
 #include <iostream>
 using namespace vc;

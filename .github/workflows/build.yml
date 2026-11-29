@@ -51,9 +51,10 @@ jobs:
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path build/generated/CloudBankVS.hpp)) { throw "Hardware cloud vertex bytecode was not built" }
-          ctest --test-dir build -C Release --verbose
+          ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Synthetic D3D9 cloud workload (not target hardware)
+      - name: Synthetic D3D9 cloud workload
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           & build/Release/d3d9_volume_test.exe --benchmark 640 480
@@ -69,16 +70,17 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/Release/VolumetricCloudsExtended.asi dist/
-          Copy-Item build/Release/VolumetricCloudsExtended.pdb dist/
-          Copy-Item README.md dist/
           Copy-Item VolumetricCloudsExtended.defaults.ini dist/
           & build/Release/cloud_bake_cache.exe dist/VolumetricCloudsExtended.cache
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item 'new chat' dist/ -Recurse
-          Copy-Item docs dist/ -Recurse
           Compress-Archive -Path dist/* -DestinationPath VolumetricCloudsExtended.SA-Win32.zip
       - uses: actions/upload-artifact@v4
         with:
           name: VolumetricCloudsExtended.SA-Win32
           path: VolumetricCloudsExtended.SA-Win32.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VolumetricCloudsExtended.SA-Symbols
+          path: build/Release/VolumetricCloudsExtended.pdb
           if-no-files-found: error

@@ -1,6 +1,6 @@
 // Offline diagnostic: emits the actual core's card geometry for a synthetic
 // software preview. It does not embed or load any GTA assets.
-#include "../CloudCore.hpp"
+#include "../src/CloudCore.hpp"
 #include <iostream>
 #include <string>
 #include <iomanip>
