@@ -220,6 +220,77 @@ int run(IDirect3DDevice9* device,const D3DCAPS9& caps) {
     const DWORD restored=pixel(desc.Width*3/4,desc.Height*3/4);readback->UnlockRect();
     if(std::abs(int(restored&255)-192)>6 || std::abs(int((restored>>16)&255)-192)>6)return fail("Fog state leaked into next draw");
     std::printf("Post-restore native draw: %06lX\n",static_cast<unsigned long>(restored));
+    // Near translucent effects generally do not write depth. Reproduce
+    // the old order and the new order, using the actual volume renderer.
+    // Draw the effect without rebinding any of its state after the cloud
+    // group: this also catches leaks from the pure-device state block.
+    {
+        d3d9::StateScope original;
+        if(!original.capture(device))return fail("Effect test state capture");
+        struct EffectVertex {float x,y,z,rhw;DWORD color;};
+        const EffectVertex smoke[]={
+            {0,0,.75f,1,0x80FF0000},{float(desc.Width),0,.75f,1,0x80FF0000},
+            {0,float(desc.Height),.75f,1,0x80FF0000},
+            {float(desc.Width),float(desc.Height),.75f,1,0x80FF0000}
+        };
+        const auto setup=[&](){
+            hr=S_OK;
+            set(device->SetVertexShader(nullptr));set(device->SetPixelShader(nullptr));
+            set(device->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE));
+            set(device->SetRenderState(D3DRS_FOGENABLE,FALSE));
+            set(device->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE));
+            set(device->SetRenderState(D3DRS_ZENABLE,D3DZB_TRUE));
+            set(device->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESSEQUAL));
+            set(device->SetRenderState(D3DRS_ZWRITEENABLE,FALSE));
+            set(device->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE));
+            set(device->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE));
+            set(device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA));
+            set(device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA));
+            set(device->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD));
+            set(device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE));
+            set(device->SetTexture(0,nullptr));
+            set(device->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_SELECTARG1));
+            set(device->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_DIFFUSE));
+            set(device->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1));
+            set(device->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_DIFFUSE));
+            set(device->SetTextureStageState(1,D3DTSS_COLOROP,D3DTOP_DISABLE));
+            set(device->SetTextureStageState(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE));
+            return SUCCEEDED(hr);
+        };
+        const auto effect=[&](){return SUCCEEDED(device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,smoke,sizeof(EffectVertex)));};
+        DWORD samples[2]{};
+        for(int early=0;early<2;++early) {
+            if(!setup() ||
+               FAILED(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xFF000000,1.f,0)) ||
+               FAILED(device->Clear(1,&occluder,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xFF008000,.5f,0)) ||
+               FAILED(device->BeginScene()))return fail("Effect order setup");
+            if(!early&&!effect())return fail("Effect before clouds");
+            d3d9::StateScope group;d3d9::DrawState states;
+            if(!group.capture(device))return fail("Effect order cloud capture");
+            const auto clouds=d3d9::drawProjected(device,{textures[0],textures[1]},opts,
+                projected,0,true,{0,0,0},false,false,&states);
+            if(!clouds||!group.restore())return fail("Effect order cloud draw/restore");
+            if(early&&!effect())return fail("Effect after clouds");
+            if(FAILED(device->EndScene())||
+               FAILED(device->GetRenderTargetData(back.p,readback.p))||
+               FAILED(readback->LockRect(&farLock,nullptr,D3DLOCK_READONLY)))return fail("Effect order readback");
+            samples[early]=pixel(desc.Width/4,desc.Height*3/4);
+            const auto foreground=pixel(desc.Width/4,desc.Height/4);
+            readback->UnlockRect();
+            if(foreground!=0x008000)return fail("Effect order opaque depth isolation");
+        }
+        const auto nearRgb=[](DWORD a,DWORD b){
+            for(int shift:{0,8,16})if(std::abs(int((a>>shift)&255)-int((b>>shift)&255))>6)return false;
+            return true;
+        };
+        // Cloud RGB=64, alpha=128; effect RGB=(255,0,0), alpha=128.
+        // Old: cloud washes out the red effect; new: smoke blends over cloud.
+        if(!nearRgb(samples[0],0x602020)||!nearRgb(samples[1],0x901010))
+            return fail("Transparent effect compositing or state restoration");
+        if(!original.restore())return fail("Effect test state restore");
+        std::printf("PASS: transparent effects over clouds, old=%06lX new=%06lX, opaque depth preserved\n",
+            static_cast<unsigned long>(samples[0]),static_cast<unsigned long>(samples[1]));
+    }
     // Also verify a normal mipmapped 2D texture uses the very same
     // independent haze and far-depth path.
     Com<IDirect3DTexture9> canopyTex;

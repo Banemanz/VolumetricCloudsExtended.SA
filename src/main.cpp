@@ -1,4 +1,4 @@
-// GTA SA 1.0 US / Plugin-SDK. Replaces only the volumetric-cloud call in RenderEffects.
+// GTA SA 1.0 US / Plugin-SDK. Replaces the volumetric-cloud pass in RenderEffects.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,6 +13,7 @@
 #include "CScene.h"
 #include "common.h"
 #include "CloudD3D9.hpp"
+#include "CloudPass.hpp"
 #include "CloudBillboards.hpp"
 #include "CloudUpper.hpp"
 #include "CloudCache.hpp"
@@ -27,8 +28,6 @@
 #include <system_error>
 
 namespace {
-constexpr std::uintptr_t CloudCall = 0x53E1B4;
-constexpr std::uintptr_t NativeRenderer = 0x716380;
 constexpr int BatchVertices = 480; // multiple of 6; comfortably below the RW Im3D buffer limit
 vc::Settings settings;
 vc::Field field;
@@ -840,6 +839,23 @@ void __cdecl RenderClouds() {
     Flush(count,raster);
 }
 
+// Render after the scene has populated its depth buffer, but before the
+// transparent effects (which may test depth without writing it). Keep the
+// original bird call and retain the native cloud site as a compatibility gate.
+vc::pass::Dispatch cloudDispatch;
+void __cdecl RenderLateClouds() {
+    if(cloudDispatch.late())RenderClouds();
+}
+void __cdecl RenderCloudsBeforeEffects() {
+    // Another mod may subsequently disable or replace the native cloud call.
+    // Do not bypass that choice by drawing from the earlier hook anyway.
+    if(cloudDispatch.early(vc::pass::calls(
+        reinterpret_cast<const unsigned char*>(vc::pass::CloudCall),vc::pass::CloudCall,
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&RenderLateClouds)))))
+        RenderClouds();
+    plugin::Call<vc::pass::Birds>();
+}
+
 class VolumetricCloudsExtended {
 public:
     VolumetricCloudsExtended() {
@@ -849,10 +865,8 @@ public:
             return;
         }
         // Refuse to overwrite an unknown instruction or another mod's call redirect.
-        const auto* code=reinterpret_cast<const unsigned char*>(CloudCall);
-        std::int32_t displacement=0;
-        std::memcpy(&displacement,code+1,sizeof(displacement));
-        if (code[0]!=0xE8 || CloudCall+5+displacement!=NativeRenderer) {
+        const auto* code=reinterpret_cast<const unsigned char*>(vc::pass::CloudCall);
+        if (!vc::pass::calls(code,vc::pass::CloudCall,vc::pass::NativeClouds)) {
             Log("Volumetric cloud call does not target 0x716380; left untouched.");
             return;
         }
@@ -860,7 +874,17 @@ public:
         cloudProfiler.enabled=std::filesystem::exists(ModulePath()/L"VolumetricCloudsExtended.profile",profileError);
         if(cloudProfiler.enabled)Log("Cloud profile enabled: sampled CPU and GPU times (nonblocking).");
         ResetField();
-        plugin::patch::RedirectCall(CloudCall,RenderClouds);
+        const auto early=vc::pass::earlyCall(
+            reinterpret_cast<const unsigned char*>(vc::pass::Effects),28);
+        plugin::patch::RedirectCall(vc::pass::CloudCall,RenderLateClouds);
+        if(early) {
+            plugin::patch::RedirectCall(early,RenderCloudsBeforeEffects);
+            Log("Cloud pass scheduled before translucent effects.");
+        } else {
+            // Preserve another mod's original effects hook; the old ordering
+            // is preferable to clobbering an unknown instruction.
+            Log("Effects entry changed; using original volumetric-cloud slot.");
+        }
         plugin::Events::initRwEvent += PreloadClouds;
         plugin::Events::initGameEvent += ResetField;
         plugin::Events::initGameEvent += PreloadClouds;

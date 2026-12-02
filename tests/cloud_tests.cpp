@@ -1,4 +1,5 @@
 #include "../src/CloudCore.hpp"
+#include "../src/CloudPass.hpp"
 #include <iostream>
 #include <sstream>
 #include <limits>
@@ -9,6 +10,41 @@ bool close(float x,float y,float e=.0001f) { return std::abs(x-y)<e; }
 int used(const Field& f) { return int(std::count_if(f.clouds.begin(),f.clouds.end(),[](auto& c){return c.used;})); }
 
 int main() {
+    // Verify the early hook signature, including a short function prologue.
+    // Never claim a different mod's call slot, or match only the bird call.
+    {
+        using namespace vc::pass;
+        std::array<unsigned char,28> entry{};
+        const auto encode=[](unsigned char* p,std::uint32_t at,std::uint32_t target) {
+            const auto rel=target-at-5;
+            p[0]=0xE8;
+            for(int j=0;j<4;++j)p[1+j]=static_cast<unsigned char>(rel>>(8*j));
+        };
+        for(unsigned offset:{0u,3u,8u}) {
+            entry.fill(0x90);
+            const std::uint32_t targets[]{Birds,Skidmarks,Ropes,Glass};
+            for(unsigned i=0;i<4;++i)
+                encode(entry.data()+offset+5*i,Effects+offset+5*i,targets[i]);
+            CHECK(earlyCall(entry.data(),entry.size())==Effects+offset);
+            CHECK(earlyCall(entry.data(),offset+19)==0);
+            entry[offset+6]^=1;
+            CHECK(earlyCall(entry.data(),entry.size())==0);
+        }
+        unsigned char late[5]{};
+        encode(late,CloudCall,NativeClouds);
+        CHECK(calls(late,CloudCall,NativeClouds));
+        CHECK(!calls(late,CloudCall,Birds));
+        encode(late,CloudCall,0x1000);
+        CHECK(calls(late,CloudCall,0x1000));
+        late[0]=0x90;
+        CHECK(!calls(late,CloudCall,0x1000));
+        Dispatch dispatch;
+        CHECK(dispatch.early(true) && !dispatch.late()); // normal: one early draw
+        CHECK(dispatch.early(true) && !dispatch.late()); // next frame
+        CHECK(dispatch.late()); // early hook absent: late fallback
+        CHECK(dispatch.early(false)==false); // late call disabled/replaced
+        CHECK(dispatch.early(true) && !dispatch.late()); // re-enabled
+    }
     Settings cfg;
     // Malformed/nonfinite settings cannot create invalid geometry or exceed fixed buffers.
     std::istringstream text("TargetProcClouds=99999999\nWindMoveScale=nan\nPuffsPerCloud=99\n"
