@@ -1,14 +1,118 @@
 #include "../src/CloudCore.hpp"
+#include "../src/CloudPass.hpp"
+#include "../src/CloudSunPass.hpp"
 #include <iostream>
 #include <sstream>
 #include <limits>
+#include <cstring>
 
 #define CHECK(x) do { if (!(x)) { std::cerr << "Line " << __LINE__ << ": " << #x << '\n'; std::exit(1); } } while (false)
 using namespace vc;
 bool close(float x,float y,float e=.0001f) { return std::abs(x-y)<e; }
 int used(const Field& f) { return int(std::count_if(f.clouds.begin(),f.clouds.end(),[](auto& c){return c.used;})); }
 
+#if defined(_MSC_VER) && defined(_M_IX86)
+namespace vc::sun {
+// Execute the actual production x86 hook against synthetic native records.
+// It must branch correctly and leave the original CMP flags on acceptance.
+__declspec(naked) static void testAccept() {
+    __asm {
+        jz bad
+        mov eax,1
+        ret
+    bad:
+        mov eax,2
+        ret
+    }
+}
+__declspec(naked) static void testReject() {
+    __asm {
+        xor eax,eax
+        ret
+    }
+}
+static unsigned testFilter(std::uint32_t id,Phase phase) {
+    std::uint32_t record[12]{};
+    record[0]=id;
+    auto* recordEnd=record+11;
+    unsigned result=2;
+    const auto oldAccept=resumeAccept,oldSkip=resumeSkip;
+    resumeAccept=reinterpret_cast<std::uintptr_t>(&testAccept);
+    resumeSkip=reinterpret_cast<std::uintptr_t>(&testReject);
+    {
+        PhaseScope mode(phase);
+        __asm {
+            mov edi,recordEnd
+            xor ebx,ebx
+            call Filter
+            mov result,eax
+        }
+    }
+    resumeAccept=oldAccept;
+    resumeSkip=oldSkip;
+    CHECK(filterPhase==0);
+    return result;
+}
+}
+#endif
+
 int main() {
+    // Solar filtering never relies on the corona array's address, count or
+    // registration order. Every live ID must render in exactly one pass.
+    {
+        using namespace vc::sun;
+        for(std::uint32_t id : {0u,1u,2u,3u,4u,0x10000u,0x80000000u,0xFFFFFFFFu}) {
+            CHECK(admits(id,Phase::All)==(id!=0));
+            CHECK(admits(id,Phase::Solar)==(id==1 || id==2));
+            CHECK(admits(id,Phase::Other)==(id>2));
+            CHECK(int(admits(id,Phase::Solar))+int(admits(id,Phase::Other))==int(id!=0));
+#if defined(_MSC_VER) && defined(_M_IX86)
+            for(auto phase:{Phase::All,Phase::Solar,Phase::Other})
+                CHECK(testFilter(id,phase)==unsigned(admits(id,phase)));
+#endif
+        }
+        CHECK(matches(EntryBytes,EntryBytes));
+        unsigned char changed[sizeof(FilterBytes)]{};
+        std::memcpy(changed,FilterBytes,sizeof(changed));
+        CHECK(matches(changed,FilterBytes));
+        changed[3]=0xE9;
+        CHECK(!matches(changed,FilterBytes));
+    }
+    // Verify the early hook signature, including a short function prologue.
+    // Never claim a different mod's call slot, or match only the bird call.
+    {
+        using namespace vc::pass;
+        std::array<unsigned char,28> entry{};
+        const auto encode=[](unsigned char* p,std::uint32_t at,std::uint32_t target) {
+            const auto rel=target-at-5;
+            p[0]=0xE8;
+            for(int j=0;j<4;++j)p[1+j]=static_cast<unsigned char>(rel>>(8*j));
+        };
+        for(unsigned offset:{0u,3u,8u}) {
+            entry.fill(0x90);
+            const std::uint32_t targets[]{Birds,Skidmarks,Ropes,Glass};
+            for(unsigned i=0;i<4;++i)
+                encode(entry.data()+offset+5*i,Effects+offset+5*i,targets[i]);
+            CHECK(earlyCall(entry.data(),entry.size())==Effects+offset);
+            CHECK(earlyCall(entry.data(),offset+19)==0);
+            entry[offset+6]^=1;
+            CHECK(earlyCall(entry.data(),entry.size())==0);
+        }
+        unsigned char late[5]{};
+        encode(late,CloudCall,NativeClouds);
+        CHECK(calls(late,CloudCall,NativeClouds));
+        CHECK(!calls(late,CloudCall,Birds));
+        encode(late,CloudCall,0x1000);
+        CHECK(calls(late,CloudCall,0x1000));
+        late[0]=0x90;
+        CHECK(!calls(late,CloudCall,0x1000));
+        Dispatch dispatch;
+        CHECK(dispatch.early(true) && !dispatch.late()); // normal: one early draw
+        CHECK(dispatch.early(true) && !dispatch.late()); // next frame
+        CHECK(dispatch.late()); // early hook absent: late fallback
+        CHECK(dispatch.early(false)==false); // late call disabled/replaced
+        CHECK(dispatch.early(true) && !dispatch.late()); // re-enabled
+    }
     Settings cfg;
     // Malformed/nonfinite settings cannot create invalid geometry or exceed fixed buffers.
     std::istringstream text("TargetProcClouds=99999999\nWindMoveScale=nan\nPuffsPerCloud=99\n"

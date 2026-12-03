@@ -60,6 +60,8 @@ if(BUILD_ASI)
         src/CloudCanopyVolume.hpp
         src/CloudCache.hpp
         src/CloudD3D9.hpp
+        src/CloudPass.hpp
+        src/CloudSunPass.hpp
         src/CloudProfiler.hpp
     )
     enable_cloud_vertex_shader(VolumetricCloudsExtended)
