@@ -115,7 +115,7 @@ struct Atlas {
                             if(z<=0.f||z>=1.f)continue;
                             const float mask=window(local.x/cell)*window(local.y/cell);
                             if(mask<.001f)continue;
-                            const auto p=volume.sample(weather,(cx+.5f+local.x/cell)/Cells,(cy+.5f+local.y/cell)/Cells,z);
+                            const auto p=volume.sample<true>(weather,(cx+.5f+local.x/cell)/Cells,(cy+.5f+local.y/cell)/Cells,z);
                             if(!p.a)continue;
                             const float a=1.f-std::exp(-optical[p.a]*mask);
                             grey+=trans*a*p.r;trans*=1.f-a;
@@ -129,6 +129,7 @@ struct Atlas {
                 }
             }
         }
+        canopy::matchTransparentLuminance(pixels);
         buildBounds();
     }
     bool any(int index,float weather) const {

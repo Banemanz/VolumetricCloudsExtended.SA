@@ -63,6 +63,64 @@ int main() {
         CHECK(b.pixels[i].size()==std::size_t(banks::Width)*banks::Width*banks::Depth);
         CHECK(std::memcmp(b.pixels[i].data(),other.pixels[i].data(),b.pixels[i].size()*sizeof(canopy::Pixel))==0);
     }
+    // New skylight integration must not depend on a fixed compass bearing.
+    // Use an asymmetric synthetic stack, transpose XY, and compare lighting
+    // and extinction after transposing back (allow one luminance rounding bit).
+    {
+        banks::Volume lit,rotated;
+        lit.width=rotated.width=32;lit.depth=rotated.depth=16;
+        const auto n=std::size_t(lit.width)*lit.width*lit.depth;
+        std::vector<float> field(n),transpose(n);
+        for(int z=1;z<lit.depth-1;++z)for(int y=0;y<lit.width;++y)for(int x=0;x<lit.width;++x) {
+            const float d=sat((1.f-std::abs(x-15.f)/12.f-std::abs(y-12.f)/9.f)*1.8f)
+                *smooth((z-1.f)/3.f)*smooth((14.f-z)/4.f);
+            field[lit.index(x,y,z)]=d;
+            transpose[lit.index(y,x,z)]=d;
+        }
+        // Fit the synthetic volume to the same approximate world voxel size.
+        Settings optical=s;optical.sizeScale=.32f;optical.maxSpawnZ=optical.minSpawnZ+175.f;
+        lit.shadeField(optical,field,0);rotated.shadeField(optical,transpose,0);
+        double upper=0,lower=0;unsigned uppers=0,lowers=0;
+        for(int z=0;z<lit.depth;++z)for(int y=0;y<lit.width;++y)for(int x=0;x<lit.width;++x) {
+            const auto p=lit.pixels[0][lit.index(x,y,z)],q=rotated.pixels[0][rotated.index(y,x,z)];
+            CHECK(p.a==q.a&&std::abs(int(p.r)-int(q.r))<=1);
+            CHECK(p.r==p.g&&p.r==p.b);
+            if(field[lit.index(x,y,z)]>=.6f) {
+                if(z>=9){upper+=p.r;++uppers;}else if(z<=5){lower+=p.r;++lowers;}
+            }
+        }
+        CHECK(uppers&&lowers&&upper/uppers>lower/lowers+12.);
+        optical.cumulusContrast=0;optical.cumulusRimStrength=0;
+        rotated.shadeField(optical,field,0);
+        for(std::size_t i=0;i<n;++i)CHECK(lit.pixels[0][i].a==rotated.pixels[0][i].a);
+        std::cout<<"Skylight: XY transpose symmetry, brighter crowns ("
+            <<upper/uppers<<" vs "<<lower/lowers<<"), luminance/opacity independence\n";
+    }
+    // Compare the refactored sampler to the former eight-address implementation.
+    // Include periodic seams, negative wind coordinates, and clamped Z.
+    {
+        const auto reference=[&](int layer,float u,float v,float w) {
+            const float x=canopy::fract(u)*b.width-.5f,y=canopy::fract(v)*b.width-.5f,z=sat(w)*b.depth-.5f;
+            const int ix=int(std::floor(x)),iy=int(std::floor(y)),iz=int(std::floor(z));
+            const float a=x-ix,bb=y-iy,c=z-iz;
+            const auto interp=[&](auto member) {
+                const auto row=[&](int dy,int dz){return mix(float(b.pixels[layer][b.index(ix,iy+dy,iz+dz)].*member),
+                    float(b.pixels[layer][b.index(ix+1,iy+dy,iz+dz)].*member),a);};
+                return canopy::byte(mix(mix(row(0,0),row(1,0),bb),mix(row(0,1),row(1,1),bb),c));
+            };
+            return canopy::Pixel{interp(&canopy::Pixel::r),interp(&canopy::Pixel::r),interp(&canopy::Pixel::r),interp(&canopy::Pixel::a)};
+        };
+        std::uint32_t rng=85271;
+        const auto random=[&](){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;};
+        for(int i=0;i<100000;++i) {
+            const int layer=i&1;
+            const float u=i%7?random()*10.f-5.f:-1.f,v=i%11?random()*10.f-5.f:0.f,w=random()*2.f-.5f;
+            const auto ref=reference(layer,u,v,w),p=b.sample(layer,u,v,w),q=b.sample<true>(layer,u,v,w);
+            CHECK(std::memcmp(&ref,&p,sizeof(p))==0);
+            CHECK(p.a==q.a&&(!p.a||p.r==q.r));
+        }
+        std::cout<<"PASS: 100000 shared-address trilinear samples byte-exact; transparent atlas shortcut preserves alpha\n";
+    }
     std::uint64_t total[2]{};
     int varied=0,clear=0,wet=0;
     for(int z=0;z<b.depth;++z)for(int y=0;y<b.width;++y)for(int x=0;x<b.width;++x) {
@@ -203,8 +261,8 @@ int main() {
         previousRange=local.end;
     }
     CHECK(previousRange==full.end);
-    CHECK(canopy::HandoverRatio==.70f&&std::abs(canopy::altitude(s)-632.f)<.001f);
-    CHECK(canopy::handover(s,442.4f)<.00001f&&canopy::handover(s,632.f)==1.f);
+    CHECK(canopy::HandoverRatio==.65f&&std::abs(canopy::altitude(s)-632.f)<.001f);
+    CHECK(canopy::handover(s,410.8f)<.00001f&&canopy::handover(s,632.f)==1.f);
     CHECK(canopyVolume::canopyWeight(0.f)==1.f&&canopyVolume::canopyWeight(1.f)==0.f);
     for(int i=0;i<=100;++i) {
         const float w=i/100.f,base=.60f;
@@ -470,7 +528,7 @@ int main() {
         auto config=s;
         if(frame%17==0)config.cloudDrawDistance=4200;
         if(frame%23==0)config.cloudDrawDistance=12000;
-        const float z=std::array<float,8>{30,317,400,442.4f,523,632,635,1000}[frame%8];
+        const float z=std::array<float,10>{30,317,400,410.8f,442.4f,523,632,635,860,1000}[frame%10];
         const float yaw=frame*.13f,pitch=std::sin(frame*.21f)*1.5f;
         const Vec forward=unit(Vec{std::cos(yaw)*std::cos(pitch),std::sin(yaw)*std::cos(pitch),std::sin(pitch)});
         const Vec right=unit(cross(forward,{0,0,1}));
@@ -496,6 +554,15 @@ int main() {
     }
     CHECK(newGpu.geometryHits>=200);
     std::cout<<"PASS: 480 paired frames of GPU, CPU and directional canopy source geometry byte-exact\n";
+    if(b.planeClearSubset&&b.rectangleMask[2].empty()&&!b.rectangleMask[1].empty()) {
+        banks::GpuMesh mixed,wet;mixed.cacheGeometry=true;
+        banks::buildMesh(mixed,s,flight,r,{},.94f,.53f,&b,.5f);
+        banks::buildMesh<false>(wet,s,flight,r,{},.94f,.53f,&b,1.f);
+        CHECK(identical(mixed.vertices,wet.vertices)&&identical(mixed.spans,wet.spans));
+        const auto hits=mixed.geometryHits;
+        banks::buildMesh(mixed,s,flight,r,{},.94f,.53f,&b,1.f);
+        CHECK(mixed.geometryHits==hits+1);
+    }
     // Validate the baked cell support independent of mesh output: every
     // nonzero texel's bilinear support survives whole or split trimming.
     std::size_t supportChecks=0;
@@ -551,7 +618,7 @@ int main() {
     CHECK(raw.indices.empty());
     billboards::buildMesh(culled,s,ground,r,{},atlas,.94f,.53f,.5f,&groundLod);
     CHECK(!culled.indices.empty());
-    std::cout<<"PASS: directional canopy at street level; continuous complementary LOD through the 70% player-Z handover\n";
+    std::cout<<"PASS: directional canopy at street level; continuous complementary LOD through the 65% player-Z handover\n";
     std::size_t countAlpha[2]{};
     for(int i=0;i<2;++i)for(auto p:atlas.pixels[i])countAlpha[i]+=p.a;
     CHECK(countAlpha[1]>countAlpha[0]&&countAlpha[0]>0);

@@ -1,7 +1,7 @@
 #pragma once
 #include "CloudBillboards.hpp"
 
-// Sparse high-altitude cumulus impostors in the unused 24 atlas tiles.
+// Sparse high-altitude cumulus, layered and wispy impostors in the unused 24 atlas tiles.
 // Independent from the main density field, but lit/faded by the same weather.
 // No extra texture, per-frame noise/RNG, spawn allocations, or volume slices.
 namespace vc::upper {
@@ -28,9 +28,12 @@ struct Field {
         };
         for(int y=0;y<Grid;++y)for(int x=0;x<Grid;++x) {
             auto& c=cells[y*Grid+x];
+            const unsigned variant=unsigned(random(x,y,7)*Variants);
+            const float height=random(x,y,4);
+            const float aspect=variant<3?mix(.42f,.72f,height):variant<6?mix(.27f,.41f,height):mix(.21f,.34f,height);
             c={mix(.17f,.83f,random(x,y,1)),mix(.17f,.83f,random(x,y,2)),
-                mix(240.f,MaxRadius,random(x,y,3)),mix(.42f,.72f,random(x,y,4)),
-                random(x,y,5),random(x,y,6),unsigned(random(x,y,7)*Variants),unsigned(random(x,y,8)*4)};
+                mix(240.f,MaxRadius,random(x,y,3)),aspect,
+                random(x,y,5),random(x,y,6),variant,unsigned(random(x,y,8)*4)};
         }
         // Each texture is an optical projection of the same group of
         // overlapping 3D ellipsoids. Analytic ray chords give softly rounded
@@ -46,6 +49,73 @@ struct Field {
                     {mix(.28f,.49f,random(variant,i,15)),mix(.30f,.48f,random(variant,i,16)),
                      mix(.26f,.49f,random(variant,i,17))}};
             }
+            if(variant==1||variant==2) {
+                // Humilis and congestus share the billow family but have
+                // distinct profiles: a low broad cluster and stepped crowns.
+                for(int i=0;i<int(lobes.size());++i) {
+                    auto& l=lobes[i];
+                    if(variant==1) {
+                        l.p.z=l.p.z*.60f-.09f;l.r.z*=.78f;
+                        l.p.y*=.84f;l.r.y*=.92f;
+                    } else if(i>0) {
+                        const float crown=smooth((l.p.z+.22f)/.55f);
+                        l.p.x*=mix(.95f,.58f,crown);l.p.y*=mix(.95f,.58f,crown);
+                        l.p.z=mix(-.23f,.49f,crown);
+                        l.r.x*=.87f;l.r.y*=.87f;l.r.z*=.90f;
+                    }
+                }
+            } else if(variant>=3&&variant<6) {
+                // Overlapping flat lenses/rolls, with a scalloped outline
+                // and a broad underside rather than nine spherical puffs.
+                for(int i=0;i<int(lobes.size());++i) {
+                    const float t=float(i%5)/4.f,side=i<5?-1.f:1.f;
+                    const float arch=.15f*(1.f-(2.f*t-1.f)*(2.f*t-1.f));
+                    const float wave=variant==3?arch:variant==4?.09f*std::sin(t*2.f*Pi):arch*(2.f*t-1.f);
+                    lobes[i]={{mix(-.63f,.63f,t),side*.13f+.09f*(random(variant,i,12)-.5f),
+                        wave+.12f*(random(variant,i,14)-.5f)+side*.05f},
+                        {mix(.30f,.38f,random(variant,i,15)),mix(.24f,.37f,random(variant,i,16)),
+                         mix(.34f,.53f,random(variant,i,17))}};
+                    if(variant==5) {
+                        // A broken altocumulus-like roll, not another solid
+                        // lens. Separate the cells without enlarging the card.
+                        lobes[i].r.x*=.74f;lobes[i].r.y*=.85f;
+                        lobes[i].p.z+=.13f*std::sin(t*2.f*Pi);
+                    }
+                }
+            }else if(variant>=6) {
+                // A tapered, curved ribbon of fine high-cloud elements.
+                // Less extinction and a narrow silhouette save fill as
+                // well as distinguish cirrus-like wisps from billows.
+                for(int i=0;i<int(lobes.size());++i) {
+                    const float t=float(i)/8.f,arc=t*t;
+                    const float width=mix(.21f,.09f,t);
+                    lobes[i]={{mix(-.72f,.72f,t),mix(-.32f,.40f,arc)*(variant==6?1.f:-1.f),
+                        mix(-.22f,.36f,arc)*(variant==6?1.f:-1.f)},
+                        {mix(.29f,.19f,t),width,mix(.25f,.11f,t)}};
+                    if(variant==7&&i>=4) {
+                        // Fork the narrow tail using existing lobes.
+                        const float fork=float(i-4)/4.f;
+                        lobes[i].p.y+=.30f*fork;lobes[i].p.z+=.23f*fork;
+                        lobes[i].r.y*=.77f;lobes[i].r.z*=.80f;
+                    }
+                }
+            }
+            const float extinction=variant>=6?1.6f:2.7f;
+            // A small optical enclosure estimate at each lobe's centre.
+            // Neighbouring lobes above it obscure skylight, rather than
+            // painting a fixed diagonal highlight onto every sprite.
+            std::array<float,9> exposure{};
+            for(unsigned i=0;i<lobes.size();++i) {
+                const auto& l=lobes[i];float shadow=0.f;
+                for(unsigned j=0;j<lobes.size();++j)if(j!=i) {
+                    const auto& o=lobes[j];
+                    const float dx=(l.p.x-o.p.x)/(l.r.x+o.r.x);
+                    const float dy=(l.p.y-o.p.y)/(l.r.y+o.r.y);
+                    const float above=sat((o.p.z+.6f*o.r.z-l.p.z)/(l.r.z+o.r.z));
+                    shadow+=above*smooth(1.f-dx*dx-dy*dy)*.35f;
+                }
+                exposure[i]=1.f/(1.f+shadow);
+            }
             for(int v=0;v<Views;++v) {
                 const int slot=FirstSlot+variant*Views+v,ox=slot%(AtlasSize/Tile)*Tile,oy=slot/(AtlasSize/Tile)*Tile;
                 auto& bound=bounds[variant*Views+v];bound={};
@@ -54,21 +124,29 @@ struct Field {
                     if(x>0&&y>0&&x<Tile-1&&y<Tile-1) {
                         const float sx=(2.f*(x+.5f-1)/(Tile-2)-1.f),sy=1.f-2.f*(y+.5f-1)/(Tile-2);
                         float tau=0,illumination=0;
-                        for(const auto& l:lobes) {
+                        for(unsigned i=0;i<lobes.size();++i) {
+                            const auto& l=lobes[i];
                             const float a=(sx-l.p.x)/l.r.x;
                             const float b=v==1?(sy-l.p.z)/l.r.z:((v==0?-sy:sy)-l.p.y)/l.r.y;
                             const float q=1.f-a*a-b*b;
                             if(q<=0)continue;
                             // Rounded optical edges. Exact transparent texels
                             // retain a gutter on every tile, even when filtered.
-                            const float chord=q*std::sqrt(q)*(v==1?l.r.y:l.r.z)*2.7f;
-                            const float shade=clamp(.72f+.17f*(v==0?-1.f:v==2?1.f:sy)+.08f*a+.08f*b,.42f,1.f);
+                            const float root=std::sqrt(q);
+                            const float chord=q*root*(v==1?l.r.y:l.r.z)*extinction;
+                            const float facing=.5f+.5f*(v==0?-root:v==2?root:b);
+                            const float sky=.60f+.40f*exposure[i];
+                            const float shade=variant>=6?clamp(.84f+.11f*facing+s.cumulusRimStrength*.047f*(1.f-q),.50f,1.f):
+                                clamp(.53f+.25f*facing+.20f*sky+s.cumulusRimStrength*.0706f*(1.f-q),.42f,1.f);
                             tau+=chord;illumination+=chord*shade;
                         }
                         if(tau>0.f) {
                             const float edge=smooth((.99f-std::max(std::abs(sx),std::abs(sy)))/.17f);
                             const auto alpha=canopy::byte((1.f-std::exp(-tau))*edge*255.f);
-                            const auto grey=canopy::byte(255.f*illumination/tau);
+                            const float shadow=variant>=6?.025f:.085f;
+                            const float shaded=illumination/tau-shadow*tau/(1.f+tau);
+                            const float shade=clamp(mix(1.f,shaded,s.cumulusContrast/.65f),.42f,1.f);
+                            const auto grey=canopy::byte(255.f*shade);
                             pixel={grey,grey,grey,alpha};
                             if(alpha)bound=billboards::Atlas::unite(bound,{std::uint8_t(std::max(1,x-1)),
                                 std::uint8_t(std::max(1,y-1)),std::uint8_t(std::min(Tile-1,x+2)),std::uint8_t(std::min(Tile-1,y+2))});
@@ -105,13 +183,19 @@ inline void buildMesh(Scratch& out,const Field& field,const Settings& s,const Vi
     const double ex=(double(v.pos.x)-drift.worldX)/Cell,ey=(double(v.pos.y)-drift.worldY)/Cell;
     if(!std::isfinite(ex)||!std::isfinite(ey)||std::abs(ex)>1.e8||std::abs(ey)>1.e8)return;
     const int ix=int(std::floor(ex)),iy=int(std::floor(ey)),span=std::min(10,int(std::ceil((r.end+MaxRadius*1.42f)/Cell)));
-    const float population=s.upperCloudDensity*(.85f+.30f*sat(weather));
+    const float cover=sat(weather);
+    const float basePopulation=s.upperCloudDensity*(.85f+.30f*cover);
+    // Fixed seeded identities; change their visibility, not their position
+    // or atlas slot. Average family budget stays below the previous field.
+    const float population[]={basePopulation*mix(.97f,1.12f,cover),
+        basePopulation*mix(.88f,1.12f,cover),basePopulation*mix(1.2f,.55f,cover)};
     const float limit=(r.end+MaxRadius)*(r.end+MaxRadius);
     const float ext=MaxRadius*1.42f,fx=ext*std::sqrt(1+wx*wx),fy=ext*std::sqrt(1+wy*wy);
     std::size_t count=0;
     for(int y=iy-span;y<=iy+span;++y)for(int x=ix-span;x<=ix+span;++x) {
         const auto& c=field.cells[(unsigned(y)&(Grid-1))*Grid+(unsigned(x)&(Grid-1))];
-        if(c.rank>=population)continue;
+        const float limitRank=population[c.variant/3];
+        if(c.rank>=limitRank)continue;
         const Vec p=center(s,c,x,y,drift),d=p-v.pos;
         const float depth=dot(d,v.forward);
         if(depth+ext<=0||std::abs(dot(d,v.right))>wx*depth+fx||std::abs(dot(d,v.up))>wy*depth+fy)continue;
@@ -119,7 +203,7 @@ inline void buildMesh(Scratch& out,const Field& field,const Settings& s,const Vi
         const float distance=std::sqrt(d2);
         // Fade to zero before crossing a cloud centre: no gigantic near
         // translucent quad or abrupt pole during a close fly-through.
-        const float alpha=altitude*smooth((population-c.rank)/.10f)*smooth((distance-c.radius*.45f)/(c.radius*.9f))*
+        const float alpha=altitude*smooth((limitRank-c.rank)/.10f)*smooth((distance-c.radius*.45f)/(c.radius*.9f))*
             banks::rangeWeight(r,distance)*sat(s.opacity*s.cumulusDensity)*.98f;
         if(alpha<=1.f/255.f)continue;
         const Vec dir=d*(1.f/distance);

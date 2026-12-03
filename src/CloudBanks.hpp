@@ -10,6 +10,7 @@
 namespace vc::banks {
 constexpr int Width=128, Height=128, Depth=32;
 constexpr int DetailWidth=256,DetailDepth=32;
+static_assert((Width&(Width-1))==0&&(DetailWidth&(DetailWidth-1))==0);
 // Fixed nested lattices; finer planes fade in rather than moving the
 // coarser samples. Bricks bound overdraw and keep transparent ordering local.
 constexpr std::size_t MaxVertices=44000;
@@ -113,14 +114,21 @@ inline Lod hybridLod(const Settings& s,const Range& r,float playerZ,float camera
     const float offset=cameraZ-(s.minSpawnZ+s.maxSpawnZ)*.5f;
     const auto flight=lod(s,r,true,offset);
     if(!s.farBillboards)return flight;
-    const float blend=canopy::handover(s,playerZ);
+    const float handover=canopy::handover(s,playerZ);
+    // Start the transition at 65%, but ease the expensive radius growth
+    // into it; the complementary directional proxy covers the remainder.
+    // Full 3D flight distance is still reached exactly at canopy height.
+    const float blend=handover*mix(.68f,1.f,handover);
     // Five atlas cells per tile: keep close rays in the actual volume.
     const float cell=canopy::tileWorldSize(s)/5.f;
     // Below the cloud deck the directional canopy already represents
     // every cloud, including overhead projections. Avoid rendering a
     // second volume across the whole sky. Grow a nearby volume only as
-    // the player approaches the deck; 70% still begins the flight LOD.
-    const float startHeight=s.minSpawnZ*.25f,finishHeight=canopy::altitude(s)*canopy::HandoverRatio;
+    // the player approaches the deck; 65% still begins the flight LOD.
+    // Keep the pre-handover neighbourhood tied to the actual layer base.
+    // Moving the flight handover lower should not grow ground-level 3D
+    // work prematurely; there is already a matching directional proxy.
+    const float startHeight=s.minSpawnZ*.25f,finishHeight=std::max(s.minSpawnZ,canopy::altitude(s)*canopy::HandoverRatio);
     const float climb=smooth((playerZ-startHeight)/std::max(1.f,finishHeight-startHeight));
     const float airborne=std::max(600.f,cell*.9f);
     const float groundStart=std::min(flight.start,airborne*climb);
@@ -265,7 +273,11 @@ struct Volume {
         width=s.cumulusDetail?DetailWidth:Width;
         depth=s.cumulusDetail?DetailDepth:Depth;
         const auto count=std::size_t(width)*width*depth;
-        std::vector<float> rho(count),coverage(count);
+        std::array<std::vector<float>,2> fields{std::vector<float>(count),std::vector<float>(count)};
+        // A periodic mesoscale regime and oblique roll field determine the
+        // local cloud family. Bake once per column, not once per voxel.
+        struct Formation {float sheet,roll,scallop;};
+        std::vector<Formation> formations(std::size_t(width)*width);
         const auto seed=std::uint32_t(s.seed);
         const float base=sat((canopy::altitude(s)-s.minSpawnZ)/std::max(1.f,s.maxSpawnZ-s.minSpawnZ));
         const float clearThreshold=canopy::threshold(s,0)+.026f,wetThreshold=canopy::threshold(s,1)+.026f;
@@ -273,10 +285,25 @@ struct Volume {
             return .52f*map.sample(u,v)+.12f*(map.sample(u+.018f,v)+map.sample(u-.018f,v)
                 +map.sample(u,v+.018f)+map.sample(u,v-.018f));
         };
+        for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
+            const float u=(x+.5f)/width,v=(y+.5f)/width;
+            // Local cross-wind wave packets and scalloped cloud cells.
+            // Integer-periodic coordinates keep the world tile seamless;
+            // a slow warp and regime avoid one repeated roll direction.
+            const float bend=.12f*(canopy::noise(u,v,3,seed+731)-.5f);
+            const float region=smooth((canopy::noise(u,v,3,seed+733)-.30f)/.40f);
+            const float wave=canopy::noise(u+v+bend,2.f*(v-u),7,seed+735);
+            const float cell=canopy::noise(2.f*(u+v),u-v-bend,7,seed+737);
+            const float scallop=smooth((.58f-mix(wave,cell,region))/.38f);
+            formations[std::size_t(y)*width+x]={
+                smooth((canopy::noise(u,v,4,seed+727)-.32f)/.42f),
+                canopy::noise(u+v,2.f*(v-u),5,seed+729),scallop};
+        }
+        const bool growing=wetThreshold<clearThreshold;
         // The canopy supplies broad coverage, not vertical extrusion of
         // every fine 2D detail. 3D billow noise distorts both shape and
         // footprint with height; dense cores have rounded, tapering tops.
-        for(int z=0;z<depth;++z)for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
+        for(int z=1;z<depth-1;++z)for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
             const float u=(x+.5f)/width,v=(y+.5f)/width,h=(z+.5f)/depth;
             const float n1=noise3(u,v,h,16,5,seed+711);
             const float n2=noise3(u,v,h,36,12,seed+713);
@@ -290,67 +317,113 @@ struct Volume {
             // Correlated strong coverage has deeper crowns, while the
             // low-coverage formations retain the smaller-scale silhouette.
             const float ceiling=base+.035f+.46f*tower+.18f*(n1-.5f)+.060f*(n2-.5f);
-            const float vertical=smooth((h-floor)/.075f)*smooth((ceiling-h)/.075f);
+            const auto profile=formations[std::size_t(y)*width+x];
+            // Shallow, elongated humilis/stratocumulus alternate with
+            // rounded cumulus. Rain fills intervening low rolls and allows
+            // deeper congestus-like crowns in the same world-space cores.
+            // Both endpoints stay inside the previous envelope, keeping
+            // empty-space culling conservative without adding overdraw.
+            const float sheet=profile.sheet;
+            // Erode only portions of shallow rolls and billow crowns,
+            // preserving the mass of strong cores and the support budget.
+            const float scallop=.043f*profile.scallop*mix(.45f,1.f,sheet);
+            const float fairRoof=ceiling-.12f*sheet-.065f*(1.f-tower)*(1.f-profile.roll)-scallop;
+            const float rainRoof=ceiling-.12f*sheet*(1.f-tower)-scallop;
+            const float baseErosion=.052f*sheet*profile.scallop*(1.f-tower);
+            const float bottom=smooth((h-floor-baseErosion)/.075f);
             const float topTaper=.065f*smooth((h-base+.01f)/.27f);
             // Erode weak edges with a billow-shaped detail octave instead
             // of coating the whole formation in uniform high-frequency fuzz.
             const float edgeDetail=(n3-.5f)*(.095f+.055f*(1.f-tower));
             const float f=broad+.29f*(n1-.5f)+.165f*(n2-.5f)+edgeDetail-topTaper;
-            const auto i=index(x,y,z);
-            coverage[i]=f;
-            rho[i]=z==0||z==depth-1?0.f:vertical;
+            const auto i=(std::size_t(z)*width+y)*width+x;
+            const float gap=sheet*(.036f*(1.f-profile.roll)+.009f*profile.scallop);
+            fields[0][i]=bottom*smooth((fairRoof-h)/.075f)*smooth((f-gap-clearThreshold+.006f)/.065f);
+            // Reduced/equal bad-weather density keeps the same profile
+            // with its own threshold (including the disabled rain endpoint).
+            const float roof=growing?rainRoof:fairRoof;
+            const float erosion=growing?gap*smooth((h-base+.06f)/.20f):gap;
+            fields[1][i]=bottom*smooth((roof-h)/.075f)*smooth((f-erosion-wetThreshold+.006f)/.065f);
         }
-        for(int weather=0;weather<2;++weather) {
-            pixels[weather].resize(count);
-            const float threshold=weather?wetThreshold:clearThreshold;
-            const float density=s.cumulusDensity*s.opacity*smooth(float(target(s,float(weather)))/30.f);
-            // Reuse a scalar endpoint field for a short baked light integration.
-            // This is a one-time CPU calculation, not a shader/raymarch at draw.
-            std::vector<float> dField(count);
-            for(std::size_t i=0;i<count;++i)
-                dField[i]=rho[i]*smooth((coverage[i]-threshold+.006f)/.065f);
-            const float xyStep=canopy::tileWorldSize(s)/width;
-            const float zStep=(s.maxSpawnZ-s.minSpawnZ)/depth;
-            const int lateralStep=std::max(1,int(std::round(35.f/std::max(1.f,xyStep))));
-            const int riseStep=std::max(1,int(std::round(22.f/std::max(1.f,zStep))));
+        // Release the formation scratch before allocating lighting columns.
+        std::vector<Formation>().swap(formations);
+        for(int weather=0;weather<2;++weather)shadeField(s,fields[weather],weather);
+        canopy::matchTransparentLuminance(pixels);
+        buildOccupancy();
+    }
+    // Lighting and extinction are separate: changing shadow settings never
+    // changes which voxel is occupied, or the alpha used by the projections.
+    void shadeField(const Settings& s,const std::vector<float>& dField,int weather) {
+        const float base=sat((canopy::altitude(s)-s.minSpawnZ)/std::max(1.f,s.maxSpawnZ-s.minSpawnZ));
+        pixels[weather].resize(dField.size());
+        const float density=s.cumulusDensity*s.opacity*smooth(float(target(s,float(weather)))/30.f);
+        // Reuse a scalar endpoint field for a short baked light integration.
+        // This is a one-time CPU calculation, not a shader/raymarch at draw.
+        const float xyStep=canopy::tileWorldSize(s)/width;
+        const float zStep=(s.maxSpawnZ-s.minSpawnZ)/depth;
+        const int lateralStep=std::max(1,int(std::round(35.f/std::max(1.f,xyStep))));
+        const int riseStep=std::max(1,int(std::round(22.f/std::max(1.f,zStep))));
+        // Walk contiguous rows in descending depth order. Every
+        // column retains its accumulated optical thickness, but reads
+        // and writes now follow the volume's native layout.
+        const auto planeSize=std::size_t(width)*width;
+        std::vector<float> columns(planeSize,0.f);
+        const unsigned mask=unsigned(width-1);
+        for(int z=depth-1;z>=0;--z) {
+            const auto plane=[&](int dz) {
+                return dField.data()+std::size_t(std::clamp(z+dz,0,depth-1))*planeSize;
+            };
+            const auto* here=plane(0);
+            const auto* nearSky=plane(riseStep);
+            const auto* farSky=plane(2*riseStep);
+            const auto* above=plane(1);
+            const auto* below=plane(-1);
+            auto* out=pixels[weather].data()+std::size_t(z)*planeSize;
+            const float crownHeight=.055f*smooth((float(z)/depth-base+.09f)/.28f);
             for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
-                float column=0.f;
-                for(int z=depth-1;z>=0;--z) {
-                    const auto i=index(x,y,z);
-                    const float d=dField[i];
-                    if(d<=0.f){pixels[weather][i]={255,255,255,0};continue;}
-                    const auto at=[&](int dx,int dy,int dz) {
-                        return dField[index(x+dx,y+dy,z+dz)];
-                    };
-                    // A shallow, broad light path reveals relief from above,
-                    // where overhead extinction alone washed every top white.
-                    float oblique=0.f;
-                    for(int k=1;k<=4;++k)
-                        oblique+=at(-k*lateralStep,-k*lateralStep/2,k*riseStep);
-                    const float topDepth=column*zStep/90.f;
-                    const float sideDepth=oblique*.45f;
-                    // Soft multiple-scattering proxy: dense sheltered cores
-                    // remain shaded, but the sun-facing crown retains a
-                    // broad, pale highlight rather than a grey flat mass.
-                    const float trans=std::exp(-.43f*topDepth-.64f*sideDepth);
-                    const float ambient=.31f*std::exp(-.13f*(topDepth+sideDepth))+.69f*trans;
-                    const float slope=clamp((at(lateralStep,0,0)-at(-lateralStep,0,0)
-                        +at(0,lateralStep,0)-at(0,-lateralStep,0))*.5f,-1.f,1.f);
-                    const float localRelief=clamp(d-(at(1,0,0)+at(-1,0,0)+at(0,1,0)+at(0,-1,0))*.25f,-.35f,.35f);
-                    const float litRim=(1.f-d)*trans;
-                    const float crownGlow=.055f*trans*smooth((float(z)/depth-base+.09f)/.28f);
-                    const float shade=clamp(.995f+crownGlow-s.cumulusContrast*(.64f*(1.f-ambient)+.15f*d+.23f*slope+.27f*localRelief)
-                        +s.cumulusRimStrength*.065f*litRim,.50f,1.f);
-                    // Reference alpha for 90m of cloud; individual slices
-                    // scale this by their actual path length.
-                    const float alpha=1.f-std::exp(-d*(.32f+.95f*d)*density);
-                    const auto gray=canopy::byte(shade*255.f);
-                    pixels[weather][i]={gray,gray,gray,canopy::byte(alpha*255.f)};
-                    column+=d;
-                }
+                const auto i=std::size_t(y)*width+x;
+                const float d=here[i];
+                if(d<=0.f){out[i]={255,255,255,0};continue;}
+                // Both supported widths are powers of two. Wrap XY
+                // by masking, and clamp Z once per slice above.
+                const auto at=[&](const float* p,int dx,int dy) {
+                    return p[std::size_t(unsigned(y+dy)&mask)*width+(unsigned(x+dx)&mask)];
+                };
+                // Integrate four short sky paths rather than cast one
+                // permanent shadow toward an arbitrary compass bearing.
+                // Average transmission (not density): open sides admit
+                // light even if the opposite side touches a dense bank.
+                const auto path=[&](int dx,int dy) {
+                    const float tau=.85f*at(nearSky,dx,dy)+.65f*at(farSky,2*dx,2*dy);
+                    // Bounded rational approximation to exp(-tau), with
+                    // a slightly softer tail for indirect scattering.
+                    return 1.f/(1.f+tau+.55f*tau*tau);
+                };
+                const float sky=.25f*(path(lateralStep,0)+path(-lateralStep,0)
+                    +path(0,lateralStep)+path(0,-lateralStep));
+                const float topDepth=(columns[i]+.25f*d)*zStep/90.f;
+                const float zenith=std::exp(-.66f*topDepth);
+                // Short diffuse paths brighten the exposed billows.
+                // A broader, less strongly attenuated component gives
+                // multiply scattered light inside sheltered cloud cores.
+                const float multiple=std::exp(-.18f*topDepth)*(.72f+.28f*sky);
+                const float illumination=.48f*zenith+.32f*sky+.20f*multiple;
+                const float neighbours=.25f*(at(here,1,0)+at(here,-1,0)+at(here,0,1)+at(here,0,-1));
+                const float localRelief=clamp(d-neighbours,-.35f,.35f);
+                const float upperRelief=sat(below[i]-above[i]);
+                const float rim=(1.f-d)*sky;
+                const float crown=crownHeight*sky;
+                const float shade=clamp(.985f+crown-s.cumulusContrast*(.86f*(1.f-illumination)
+                    +.12f*d+.40f*localRelief-.10f*upperRelief)
+                    +s.cumulusRimStrength*.075f*rim,.50f,1.f);
+                // Reference alpha for 90m of cloud; individual slices
+                // scale this by their actual path length.
+                const float alpha=1.f-std::exp(-d*(.32f+.95f*d)*density);
+                const auto gray=canopy::byte(shade*255.f);
+                out[i]={gray,gray,gray,canopy::byte(alpha*255.f)};
+                columns[i]+=d;
             }
         }
-        buildOccupancy();
     }
     void buildOccupancy() {
         // Conservative block maximum including the one-texel filtering
@@ -442,18 +515,30 @@ struct Volume {
         if(w1<0.f||w0>1.f)return false;
         return potentiallyOccupied({{cells(u0,u1,0),cells(v0,v1,1),cells(w0,w1,2)}},weather);
     }
+    // Share the eight addressed texels between luminance and alpha. The
+    // atlas integrator can skip luminance for a rounded-to-zero alpha sample.
+    // Preserve the old trilinear operation order and wrap/clamp semantics.
+    template<bool OpticalOnly=false>
     canopy::Pixel sample(int layer,float u,float v,float w) const {
         if(!width||pixels[layer].empty())return {};
         const float x=canopy::fract(u)*width-.5f,y=canopy::fract(v)*width-.5f,z=sat(w)*depth-.5f;
         const int ix=int(std::floor(x)),iy=int(std::floor(y)),iz=int(std::floor(z));
         const float a=x-ix,b=y-iy,c=z-iz;
+        const int x0=ix<0?width-1:ix,x1=ix+1==width?0:ix+1;
+        const int y0=iy<0?width-1:iy,y1=iy+1==width?0:iy+1;
+        const int z0=std::max(0,iz),z1=std::min(depth-1,iz+1);
+        const auto* tex=pixels[layer].data();
+        const auto row=[&](int yy,int zz) {return tex+(std::size_t(zz)*width+yy)*width;};
+        const auto* p00=row(y0,z0);const auto* p10=row(y1,z0);
+        const auto* p01=row(y0,z1);const auto* p11=row(y1,z1);
         const auto interp=[&](auto member) {
-            const auto row=[&](int dy,int dz){return mix(float(pixels[layer][index(ix,iy+dy,iz+dz)].*member),
-                                                       float(pixels[layer][index(ix+1,iy+dy,iz+dz)].*member),a);};
-            return canopy::byte(mix(mix(row(0,0),row(1,0),b),mix(row(0,1),row(1,1),b),c));
+            const auto line=[&](const canopy::Pixel* p) {return mix(float(p[x0].*member),float(p[x1].*member),a);};
+            return canopy::byte(mix(mix(line(p00),line(p10),b),mix(line(p01),line(p11),b),c));
         };
-        auto g=interp(&canopy::Pixel::r);
-        return {g,g,g,interp(&canopy::Pixel::a)};
+        const auto alpha=interp(&canopy::Pixel::a);
+        if constexpr(OpticalOnly)if(!alpha)return {255,255,255,0};
+        const auto g=interp(&canopy::Pixel::r);
+        return {g,g,g,alpha};
     }
 };
 // The bank lighting is intentionally independent of the existing canopy.
@@ -606,6 +691,13 @@ inline void buildMesh(MeshType& m,const Settings& s,const View& view,const Range
     static thread_local unsigned previousWeather=0;
     static thread_local bool previousPrecise=false;
     bool cacheValid=false;
+    // A growing cloud field typically has clear support wholly inside
+    // rain support, at both rectangle and fine-slice resolution. Then the
+    // mixed support is *exactly* the wet support: keep the root and vertex
+    // caches hot when the texture lerp reaches or leaves the rain endpoint.
+    // Reverse-density and allocation fallback paths retain their union.
+    if constexpr(Fast)if(volume&&weather>.001f&&volume->planeClearSubset&&
+        !volume->rectangleMask[1].empty()&&volume->rectangleMask[2].empty())weather=1.f;
     const unsigned weatherMask=(weather<.999f?1u:0u)|(weather>.001f?2u:0u);
     const int rootsX=x1-x0+1,rootsY=y1-y0+1,rootsZ=(nz+BrickSteps/2-1)/(BrickSteps/2);
     if constexpr(Fast)if(volume) {
@@ -714,7 +806,8 @@ inline void buildMesh(MeshType& m,const Settings& s,const View& view,const Range
     // sides of subdivision. The smaller patches resolve angular weighting
     // and fog accurately where they subtend a large screen area.
     const auto collect=[&](auto&& self,Brick b,bool pretested)->void {
-        if((!pretested&&(b.nearest>=levels.end*levels.end||!inView(b)))||!occupied(b))return;
+        if(!pretested&&(b.nearest>=levels.end*levels.end||!inView(b)))return;
+        if((!pretested||!Fast)&&!occupied(b))return;
         const int n=std::max({b.last[0]-b.first[0],b.last[1]-b.first[1],b.last[2]-b.first[2]});
         b.axes=axisMask(b,view.pos);
         // Diagonal views need finer patches so alpha interpolation doesn't
@@ -763,7 +856,12 @@ inline void buildMesh(MeshType& m,const Settings& s,const View& view,const Range
                 if(nearest>=endSq)continue;
                 const Brick b{{bx.first,by.first,bz.first},{bx.last,by.last,bz.last},
                     {bx.lo,by.lo,bz.lo},{bx.hi,by.hi,bz.hi},nearest};
-                if(inView(b))parents.push_back(b);
+                if(inView(b)) {
+                    // Empty root bricks cannot contribute any fragment.
+                    // Reject before sorting, not after entering recursion.
+                    if constexpr(Fast)if(!occupied(b))continue;
+                    parents.push_back(b);
+                }
             }
         }
     }
