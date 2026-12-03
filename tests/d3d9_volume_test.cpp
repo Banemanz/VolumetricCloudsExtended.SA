@@ -287,6 +287,31 @@ int run(IDirect3DDevice9* device,const D3DCAPS9& caps) {
         // Old: cloud washes out the red effect; new: smoke blends over cloud.
         if(!nearRgb(samples[0],0x602020)||!nearRgb(samples[1],0x901010))
             return fail("Transparent effect compositing or state restoration");
+        // Solar corona uses native additive blending. Its RGB must be
+        // attenuated by clouds, unlike an additive vehicle-light corona
+        // and the existing alpha-blended smoke in the foreground.
+        EffectVertex corona[4];
+        const auto additive=[&](DWORD color,float depth){
+            if(!setup())return false;
+            for(int i=0;i<4;++i){corona[i]=smoke[i];corona[i].color=color;corona[i].z=depth;}
+            set(device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_ONE));
+            set(device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_ONE));
+            return SUCCEEDED(hr)&&SUCCEEDED(device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,corona,sizeof(EffectVertex)));
+        };
+        if(FAILED(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xFF000000,1.f,0)) ||
+           FAILED(device->Clear(1,&occluder,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xFF008000,.5f,0)) ||
+           FAILED(device->BeginScene()) || !additive(0xFF604000,.95f))return fail("Solar corona draw");
+        const auto solarClouds=d3d9::drawProjected(device,{textures[0],textures[1]},opts,projected,0,true,{0,0,0},false);
+        if(!solarClouds || !setup() || !effect() || !additive(0xFF000040,.7f) ||
+           FAILED(device->EndScene()) ||
+           FAILED(device->GetRenderTargetData(back.p,readback.p)) ||
+           FAILED(readback->LockRect(&farLock,nullptr,D3DLOCK_READONLY)))return fail("Split solar/foreground effects");
+        const DWORD solar=pixel(desc.Width/4,desc.Height*3/4),blocked=pixel(desc.Width/4,desc.Height/4);
+        readback->UnlockRect();
+        // Sun (96,64,0) -> cloud (80,64,32) -> smoke (168,32,16) -> blue light (168,32,80).
+        if(!nearRgb(solar,0xA82050)||blocked!=0x008000)return fail("Solar cloud/foreground composition");
+        std::printf("PASS: solar corona behind clouds, smoke and light coronas in front, RGB=%06lX\n",
+            static_cast<unsigned long>(solar));
         if(!original.restore())return fail("Effect test state restore");
         std::printf("PASS: transparent effects over clouds, old=%06lX new=%06lX, opaque depth preserved\n",
             static_cast<unsigned long>(samples[0]),static_cast<unsigned long>(samples[1]));

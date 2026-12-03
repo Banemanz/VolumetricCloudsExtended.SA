@@ -14,6 +14,7 @@
 #include "common.h"
 #include "CloudD3D9.hpp"
 #include "CloudPass.hpp"
+#include "CloudSunPass.hpp"
 #include "CloudBillboards.hpp"
 #include "CloudUpper.hpp"
 #include "CloudCache.hpp"
@@ -843,16 +844,103 @@ void __cdecl RenderClouds() {
 // transparent effects (which may test depth without writing it). Keep the
 // original bird call and retain the native cloud site as a compatibility gate.
 vc::pass::Dispatch cloudDispatch;
+vc::pass::Dispatch solarDispatch;
+bool solarHookInstalled=false;
+
+std::uint32_t CodeAddress(void (__cdecl *fn)()) {
+    return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(fn));
+}
+const unsigned char* CodeAt(std::uint32_t address) {
+    return reinterpret_cast<const unsigned char*>(address);
+}
+bool SolarFilterIntact() {
+    using namespace vc::sun;
+    const auto* code=CodeAt(FilterSite);
+    // CALL and JMP use the very same rel32 displacement encoding.
+    return solarHookInstalled && matches(CodeAt(NativeCoronas),EntryBytes) &&
+        matches(CodeAt(SpriteFlush),FlushBytes) &&
+        code[0]==0xE9 && FilterSite+5+
+            (std::uint32_t(code[1])|(std::uint32_t(code[2])<<8)|
+             (std::uint32_t(code[3])<<16)|(std::uint32_t(code[4])<<24))==CodeAddress(Filter);
+}
+
+void __cdecl RenderLateCoronas() {
+    using namespace vc::sun;
+    const bool renderAll=solarDispatch.late() || !SolarFilterIntact();
+    PhaseScope phase(renderAll?Phase::All:Phase::Other);
+    plugin::Call<NativeCoronas>();
+}
+
+bool RenderSolarCoronas() {
+    using namespace vc::sun;
+    if(!SolarFilterIntact() ||
+       !vc::pass::calls(CodeAt(CoronaCall),CoronaCall,CodeAddress(RenderLateCoronas)) ||
+       !CGame::CanSeeOutSideFromCurrArea() || CWeather::UnderWaterness>.5f ||
+       !Scene.m_pCamera || RwCameraGetCurrentCamera()!=Scene.m_pCamera)
+        return false;
+    // Native corona rendering flushes the global sprite batch. Never draw
+    // someone else's pending sprites with corona state during the early pass.
+    if(*reinterpret_cast<const int*>(SpriteCount)!=0) {
+        static bool noted=false;
+        if(!noted){Log("Solar pass deferred: pending native sprite batch.");noted=true;}
+        return false;
+    }
+
+    struct State {RwRenderState key;void* value{};};
+    std::array<State,6> saved{{
+        {rwRENDERSTATEZWRITEENABLE}, {rwRENDERSTATEZTESTENABLE},
+        {rwRENDERSTATEVERTEXALPHAENABLE}, {rwRENDERSTATESRCBLEND},
+        {rwRENDERSTATEDESTBLEND}, {rwRENDERSTATETEXTURERASTER}
+    }};
+    for(auto& state:saved)if(!RwRenderStateGet(state.key,&state.value)) {
+        static bool noted=false;
+        if(!noted){Log("Solar pass deferred: could not capture RenderWare state.");noted=true;}
+        return false;
+    }
+
+    auto& switchZ=*reinterpret_cast<int*>(SpriteSwitchZTest);
+    const int oldSwitchZ=switchZ;
+    {
+        PhaseScope phase(Phase::Solar);
+        plugin::Call<NativeCoronas>();
+    }
+    // Restore through RenderWare, not raw D3D setters, to preserve its
+    // cached state. The native renderer has already flushed its own sprites.
+    switchZ=oldSwitchZ;
+    for(auto i=saved.rbegin();i!=saved.rend();++i)RwRenderStateSet(i->key,i->value);
+    return true;
+}
+
+bool InstallSolarHook() {
+    using namespace vc::sun;
+    if(!vc::pass::calls(CodeAt(CoronaCall),CoronaCall,NativeCoronas) ||
+       !matches(CodeAt(NativeCoronas),EntryBytes) ||
+       !matches(CodeAt(FilterSite),FilterBytes) ||
+       !matches(CodeAt(AcceptSite),AcceptBytes) ||
+       !matches(CodeAt(SkipSite),SkipBytes) ||
+       !matches(CodeAt(SpriteFlush),FlushBytes))
+        return false;
+
+    plugin::patch::RedirectJump(FilterSite,Filter);
+    plugin::patch::Nop(FilterSite+5,sizeof(FilterBytes)-5);
+    plugin::patch::RedirectCall(CoronaCall,RenderLateCoronas);
+    solarHookInstalled=true;
+    return SolarFilterIntact() &&
+        vc::pass::calls(CodeAt(CoronaCall),CoronaCall,CodeAddress(RenderLateCoronas));
+}
+
 void __cdecl RenderLateClouds() {
     if(cloudDispatch.late())RenderClouds();
 }
 void __cdecl RenderCloudsBeforeEffects() {
     // Another mod may subsequently disable or replace the native cloud call.
     // Do not bypass that choice by drawing from the earlier hook anyway.
+    solarDispatch.early(false);
     if(cloudDispatch.early(vc::pass::calls(
-        reinterpret_cast<const unsigned char*>(vc::pass::CloudCall),vc::pass::CloudCall,
-        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&RenderLateClouds)))))
+        CodeAt(vc::pass::CloudCall),vc::pass::CloudCall,CodeAddress(RenderLateClouds)))) {
+        solarDispatch.early(RenderSolarCoronas());
         RenderClouds();
+    }
     plugin::Call<vc::pass::Birds>();
 }
 
@@ -880,6 +968,8 @@ public:
         if(early) {
             plugin::patch::RedirectCall(early,RenderCloudsBeforeEffects);
             Log("Cloud pass scheduled before translucent effects.");
+            Log(InstallSolarHook() ? "Solar coronas scheduled behind custom clouds." :
+                "Corona renderer changed; preserving native corona ordering.");
         } else {
             // Preserve another mod's original effects hook; the old ordering
             // is preferable to clobbering an unknown instruction.

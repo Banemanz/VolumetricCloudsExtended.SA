@@ -1,15 +1,83 @@
 #include "../src/CloudCore.hpp"
 #include "../src/CloudPass.hpp"
+#include "../src/CloudSunPass.hpp"
 #include <iostream>
 #include <sstream>
 #include <limits>
+#include <cstring>
 
 #define CHECK(x) do { if (!(x)) { std::cerr << "Line " << __LINE__ << ": " << #x << '\n'; std::exit(1); } } while (false)
 using namespace vc;
 bool close(float x,float y,float e=.0001f) { return std::abs(x-y)<e; }
 int used(const Field& f) { return int(std::count_if(f.clouds.begin(),f.clouds.end(),[](auto& c){return c.used;})); }
 
+#if defined(_MSC_VER) && defined(_M_IX86)
+namespace vc::sun {
+// Execute the actual production x86 hook against synthetic native records.
+// It must branch correctly and leave the original CMP flags on acceptance.
+__declspec(naked) static void testAccept() {
+    __asm {
+        jz bad
+        mov eax,1
+        ret
+    bad:
+        mov eax,2
+        ret
+    }
+}
+__declspec(naked) static void testReject() {
+    __asm {
+        xor eax,eax
+        ret
+    }
+}
+static unsigned testFilter(std::uint32_t id,Phase phase) {
+    std::uint32_t record[12]{};
+    record[0]=id;
+    auto* recordEnd=record+11;
+    unsigned result=2;
+    const auto oldAccept=resumeAccept,oldSkip=resumeSkip;
+    resumeAccept=reinterpret_cast<std::uintptr_t>(&testAccept);
+    resumeSkip=reinterpret_cast<std::uintptr_t>(&testReject);
+    {
+        PhaseScope mode(phase);
+        __asm {
+            mov edi,recordEnd
+            xor ebx,ebx
+            call Filter
+            mov result,eax
+        }
+    }
+    resumeAccept=oldAccept;
+    resumeSkip=oldSkip;
+    CHECK(filterPhase==0);
+    return result;
+}
+}
+#endif
+
 int main() {
+    // Solar filtering never relies on the corona array's address, count or
+    // registration order. Every live ID must render in exactly one pass.
+    {
+        using namespace vc::sun;
+        for(std::uint32_t id : {0u,1u,2u,3u,4u,0x10000u,0x80000000u,0xFFFFFFFFu}) {
+            CHECK(admits(id,Phase::All)==(id!=0));
+            CHECK(admits(id,Phase::Solar)==(id==1 || id==2));
+            CHECK(admits(id,Phase::Other)==(id>2));
+            CHECK(int(admits(id,Phase::Solar))+int(admits(id,Phase::Other))==int(id!=0));
+#if defined(_MSC_VER) && defined(_M_IX86)
+            for(auto phase:{Phase::All,Phase::Solar,Phase::Other})
+                CHECK(testFilter(id,phase)==unsigned(admits(id,phase)));
+#endif
+        }
+        CHECK(matches(EntryBytes,EntryBytes));
+        unsigned char changed[sizeof(FilterBytes)]{};
+        std::memcpy(changed,FilterBytes,sizeof(changed));
+        CHECK(matches(changed,FilterBytes));
+        changed[3]=0xE9;
+        CHECK(!matches(changed,FilterBytes));
+    }
     // Verify the early hook signature, including a short function prologue.
     // Never claim a different mod's call slot, or match only the bird call.
     {
