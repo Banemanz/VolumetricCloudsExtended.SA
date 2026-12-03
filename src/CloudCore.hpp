@@ -159,7 +159,7 @@ inline void write(std::ostream& out, const Settings& c) {
 #define FIELD(name,member,comment) out << "; " comment "\n" #name "=" << c.member << "\n";
     out << "[Renderer]\n";
     FIELD(RenderMode,renderMode,"2 = 3D cloud banks (recommended), 1 = clustered classic clouds, 0 = classic crossed clouds.")
-    FIELD(HybridClouds,hybridClouds,"Mode 2: 1 = directional canopy + nearby 3D; flight range expands from 70% of canopy height. 0 = inexpensive flat canopy.")
+    FIELD(HybridClouds,hybridClouds,"Mode 2: 1 = directional canopy + nearby 3D; flight range expands from 65% of canopy height. 0 = inexpensive flat canopy.")
     FIELD(FarHalfRes,farHalfRes,"Economy: half-resolution distant clouds beyond scene far clip (compatible targets only).")
     FIELD(CumulusDetail,cumulusDetail,"Mode 2: 0 = economy (recommended); 1 = finer textures and more samples.")
     out << "\n[Clouds]\n";

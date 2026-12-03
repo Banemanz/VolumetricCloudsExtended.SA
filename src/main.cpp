@@ -33,6 +33,7 @@ constexpr int BatchVertices = 480; // multiple of 6; comfortably below the RW Im
 vc::Settings settings;
 vc::Field field;
 bool haveFrame = false;
+vc::weather::Transition cloudWeather;
 std::array<IDirect3DTexture9*,2> canopyTextures{};
 std::array<std::vector<vc::canopy::Pixel>,2> canopyPixels;
 IDirect3DDevice9* canopyDevice=nullptr; // borrowed
@@ -344,6 +345,7 @@ void PreloadClouds() {
 void ResetField() {
     field.reset(settings);
     canopyDrift={};
+    cloudWeather={};
     haveFrame=false;
 }
 
@@ -463,7 +465,7 @@ bool DrawCanopy(const vc::View& view,const vc::Range& range,float hybridFade,
     if(settings.opacity<=0.f||settings.cumulusDensity<=0.f||!settings.targetProcClouds)return true;
     if(canopyRelief.ready) {
         const float visibility=vc::weather::visibility(weather)*vc::weather::clearOpacity(weather)*columnWeight;
-        const float coverage=canopyOptions.dual?weather.coverage:weather.coverage>=.5f?1.f:0.f;
+        const float coverage=canopyOptions.dual?vc::weather::textureBlend(weather.coverage):weather.coverage>=.5f?1.f:0.f;
         if(visibility<=1.f/255.f||
            !((coverage<.999f&&canopyHasPixels[0])||(coverage>.001f&&canopyHasPixels[1])))return true;
         vc::canopyVolume::mesh(canopyReliefMesh,canopyRelief,settings,view,range,canopyDrift,wx,wy,hybridFade,volumeRange);
@@ -524,8 +526,8 @@ bool DrawBillboards(const vc::View& view,const vc::Range& range,const vc::weathe
                     const D3DVIEWPORT9& viewport,vc::RGB fog,float wx,float wy,float handover,vc::d3d9::DrawState& states,const vc::banks::Lod* sharedLod=nullptr) {
     const float visibility=vc::weather::visibility(climate)*vc::weather::clearOpacity(climate)*handover;
     if(visibility<=1.f/255.f)return true;
-    vc::billboards::buildMesh(billboardMesh,settings,view,range,canopyDrift,billboardAtlas,wx,wy,
-        billboardOptions.dual?climate.coverage:(climate.coverage>=.5f?1.f:0.f),sharedLod);
+    const float coverage=billboardOptions.dual?vc::weather::textureBlend(climate.coverage):(climate.coverage>=.5f?1.f:0.f);
+    vc::billboards::buildMesh(billboardMesh,settings,view,range,canopyDrift,billboardAtlas,wx,wy,coverage,sharedLod);
     if(billboardMesh.indices.empty())return true;
     billboardProjected.clip.clear();billboardProjected.clip.reserve(billboardMesh.vertices.size());
     for(const auto& v:billboardMesh.vertices)billboardProjected.clip.push_back(vc::d3d9::clipVertex(
@@ -533,7 +535,7 @@ bool DrawBillboards(const vc::View& view,const vc::Range& range,const vc::weathe
     vc::d3d9::projectMesh(billboardProjected,viewport,vc::banks::bankLight(light,climate),visibility,
         billboardMesh.indices.data(),billboardMesh.indices.size());
     const auto result=vc::d3d9::drawFarProjected(bankDevice,{billboardTextures[0],billboardTextures[1]},billboardOptions,
-        billboardProjected,climate.coverage,fog,viewport,
+        billboardProjected,coverage,fog,viewport,
         settings.farHalfRes&&!settings.cumulusDetail?&bankFarLayer:nullptr,&states);
     if(!result){LogD3DFailure("far billboard draw",result);billboardFailed=true;return false;}
     return true;
@@ -584,12 +586,14 @@ bool DrawBanks(RwCamera* camera,const vc::View& view,const vc::Range& range,
     if(settings.farHalfRes&&!settings.cumulusDetail)passes.farLayer=&bankFarLayer;
     bool useGpu=false;
     UINT gpuCount=0;
-    const auto weather=bankOptions.dual?climate.coverage:(climate.coverage>=.5f?1.f:0.f);
+    const auto weather=bankOptions.dual?vc::weather::textureBlend(climate.coverage):(climate.coverage>=.5f?1.f:0.f);
     const auto* occupancy=bankDownsampled?nullptr:&bankVolume;
     try {
         if(farReady)farReady=DrawBillboards(view,range,climate,light,transform,viewport,fog,wx,wy,(canopyRelief.ready?1.f:handover)*proxyWeight,states,sharedLod);
         if(!farReady)sharedLod=nullptr;
         if(visibility<=1.f/255.f)return true;
+        const auto levels=sharedLod?*sharedLod:vc::banks::lod(settings,range,farReady,view.pos.z-(settings.minSpawnZ+settings.maxSpawnZ)*.5f);
+        if(view.pos.z<settings.minSpawnZ-levels.end||view.pos.z>settings.maxSpawnZ+levels.end)return true;
         useGpu=bankGpu.available()&&passes.prepare(settings,view,range,canopyDrift,farReady,
             bankOptions.vertexFog,visibility,bankLight,transform,projection,viewport,sharedLod);
         if(useGpu) {
@@ -625,11 +629,11 @@ bool DrawBanks(RwCamera* camera,const vc::View& view,const vc::Range& range,
     const bool queryThisDraw=bankPixelQuery&&bankQueryFrames==0&&!bankDrawLogged;
     const auto result=useGpu?vc::d3d9::drawRaw(bankDevice,{bankTextures[0],bankTextures[1]},bankOptions,
         nullptr,gpuCount,sizeof(vc::banks::GpuVertex),0,
-        nullptr,UINT(bankGpuMesh.triangleCount()),climate.coverage,bankOptions.vertexFog,
+        nullptr,UINT(bankGpuMesh.triangleCount()),weather,bankOptions.vertexFog,
         true,false,D3DCOLOR_XRGB(vc::d3d9::byte(fog.r),vc::d3d9::byte(fog.g),vc::d3d9::byte(fog.b)),
         nullptr,nullptr,false,&passes,&states):
         vc::d3d9::drawProjected(bankDevice,{bankTextures[0],bankTextures[1]},bankOptions,
-        bankProjected,climate.coverage,true,fog,true,false,&states);
+        bankProjected,weather,true,fog,true,false,&states);
     if(queryThisDraw && FAILED(bankPixelQuery->Issue(D3DISSUE_END))) {
         bankPixelQuery->Release();bankPixelQuery=nullptr;
     }
@@ -721,9 +725,10 @@ void __cdecl RenderClouds() {
         const int index=std::clamp(CTimeCycle::m_CurrentStoredValue,0,15);
         const auto& sun=CTimeCycle::m_VectorToSun[index];
         static_assert(WEATHER_RAINY_SF==8 && WEATHER_RAINY_COUNTRYSIDE==16 && WEATHER_FOGGY_SF==9 && WEATHER_SANDSTORM_DESERT==19);
-        const auto climate=vc::weather::formations(settings,vc::weather::sample({CWeather::OldWeatherType,CWeather::NewWeatherType,CWeather::InterpolationValue,
+        const auto targetClimate=vc::weather::formations(settings,vc::weather::sample({CWeather::OldWeatherType,CWeather::NewWeatherType,CWeather::InterpolationValue,
             CWeather::CloudCoverage,CWeather::Rain,CWeather::Foggyness,CWeather::Sandstorm,CWeather::ExtraSunnyness,
             CWeather::bScriptsForceRain,CWeather::LightningFlash}));
+        const auto climate=cloudWeather.update(targetClimate,dt,frameId);
         const auto light=vc::canopy::liveLighting(settings,palette,{sun.x,sun.y,sun.z},climate);
         modern=EnsureCanopy();
         if(modern && newFrame) canopyDrift.update(settings,windVector,dt);
@@ -737,7 +742,7 @@ void __cdecl RenderClouds() {
             const float volumeBlend=volumeReady?requestedBlend:0.f;
             const auto independent=vc::cloudRange(settings);
             // Directional proxy and nearby volume use one world field at
-            // all altitudes. The 70% player-Z curve now only changes LOD.
+            // all altitudes. The 65% player-Z curve now only changes LOD.
             // Preserve the old sheet as a fallback if atlas upload fails.
             const bool directional=volumeReady&&canopyRelief.ready&&vc::billboards::eligible(settings,independent)&&EnsureBillboards();
             const auto directionalLod=vc::banks::hybridLod(settings,independent,playerZ,view.pos.z);

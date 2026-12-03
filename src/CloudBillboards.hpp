@@ -129,6 +129,7 @@ struct Atlas {
                 }
             }
         }
+        canopy::matchTransparentLuminance(pixels);
         buildBounds();
     }
     bool any(int index,float weather) const {

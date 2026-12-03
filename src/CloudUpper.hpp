@@ -49,7 +49,22 @@ struct Field {
                     {mix(.28f,.49f,random(variant,i,15)),mix(.30f,.48f,random(variant,i,16)),
                      mix(.26f,.49f,random(variant,i,17))}};
             }
-            if(variant>=3&&variant<6) {
+            if(variant==1||variant==2) {
+                // Humilis and congestus share the billow family but have
+                // distinct profiles: a low broad cluster and stepped crowns.
+                for(int i=0;i<int(lobes.size());++i) {
+                    auto& l=lobes[i];
+                    if(variant==1) {
+                        l.p.z=l.p.z*.60f-.09f;l.r.z*=.78f;
+                        l.p.y*=.84f;l.r.y*=.92f;
+                    } else if(i>0) {
+                        const float crown=smooth((l.p.z+.22f)/.55f);
+                        l.p.x*=mix(.95f,.58f,crown);l.p.y*=mix(.95f,.58f,crown);
+                        l.p.z=mix(-.23f,.49f,crown);
+                        l.r.x*=.87f;l.r.y*=.87f;l.r.z*=.90f;
+                    }
+                }
+            } else if(variant>=3&&variant<6) {
                 // Overlapping flat lenses/rolls, with a scalloped outline
                 // and a broad underside rather than nine spherical puffs.
                 for(int i=0;i<int(lobes.size());++i) {
@@ -60,6 +75,12 @@ struct Field {
                         wave+.12f*(random(variant,i,14)-.5f)+side*.05f},
                         {mix(.30f,.38f,random(variant,i,15)),mix(.24f,.37f,random(variant,i,16)),
                          mix(.34f,.53f,random(variant,i,17))}};
+                    if(variant==5) {
+                        // A broken altocumulus-like roll, not another solid
+                        // lens. Separate the cells without enlarging the card.
+                        lobes[i].r.x*=.74f;lobes[i].r.y*=.85f;
+                        lobes[i].p.z+=.13f*std::sin(t*2.f*Pi);
+                    }
                 }
             }else if(variant>=6) {
                 // A tapered, curved ribbon of fine high-cloud elements.
@@ -71,6 +92,12 @@ struct Field {
                     lobes[i]={{mix(-.72f,.72f,t),mix(-.32f,.40f,arc)*(variant==6?1.f:-1.f),
                         mix(-.22f,.36f,arc)*(variant==6?1.f:-1.f)},
                         {mix(.29f,.19f,t),width,mix(.25f,.11f,t)}};
+                    if(variant==7&&i>=4) {
+                        // Fork the narrow tail using existing lobes.
+                        const float fork=float(i-4)/4.f;
+                        lobes[i].p.y+=.30f*fork;lobes[i].p.z+=.23f*fork;
+                        lobes[i].r.y*=.77f;lobes[i].r.z*=.80f;
+                    }
                 }
             }
             const float extinction=variant>=6?1.6f:2.7f;

@@ -114,14 +114,21 @@ inline Lod hybridLod(const Settings& s,const Range& r,float playerZ,float camera
     const float offset=cameraZ-(s.minSpawnZ+s.maxSpawnZ)*.5f;
     const auto flight=lod(s,r,true,offset);
     if(!s.farBillboards)return flight;
-    const float blend=canopy::handover(s,playerZ);
+    const float handover=canopy::handover(s,playerZ);
+    // Start the transition at 65%, but ease the expensive radius growth
+    // into it; the complementary directional proxy covers the remainder.
+    // Full 3D flight distance is still reached exactly at canopy height.
+    const float blend=handover*mix(.68f,1.f,handover);
     // Five atlas cells per tile: keep close rays in the actual volume.
     const float cell=canopy::tileWorldSize(s)/5.f;
     // Below the cloud deck the directional canopy already represents
     // every cloud, including overhead projections. Avoid rendering a
     // second volume across the whole sky. Grow a nearby volume only as
-    // the player approaches the deck; 70% still begins the flight LOD.
-    const float startHeight=s.minSpawnZ*.25f,finishHeight=canopy::altitude(s)*canopy::HandoverRatio;
+    // the player approaches the deck; 65% still begins the flight LOD.
+    // Keep the pre-handover neighbourhood tied to the actual layer base.
+    // Moving the flight handover lower should not grow ground-level 3D
+    // work prematurely; there is already a matching directional proxy.
+    const float startHeight=s.minSpawnZ*.25f,finishHeight=std::max(s.minSpawnZ,canopy::altitude(s)*canopy::HandoverRatio);
     const float climb=smooth((playerZ-startHeight)/std::max(1.f,finishHeight-startHeight));
     const float airborne=std::max(600.f,cell*.9f);
     const float groundStart=std::min(flight.start,airborne*climb);
@@ -269,7 +276,7 @@ struct Volume {
         std::array<std::vector<float>,2> fields{std::vector<float>(count),std::vector<float>(count)};
         // A periodic mesoscale regime and oblique roll field determine the
         // local cloud family. Bake once per column, not once per voxel.
-        struct Formation {float sheet,roll;};
+        struct Formation {float sheet,roll,scallop;};
         std::vector<Formation> formations(std::size_t(width)*width);
         const auto seed=std::uint32_t(s.seed);
         const float base=sat((canopy::altitude(s)-s.minSpawnZ)/std::max(1.f,s.maxSpawnZ-s.minSpawnZ));
@@ -280,9 +287,17 @@ struct Volume {
         };
         for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
             const float u=(x+.5f)/width,v=(y+.5f)/width;
+            // Local cross-wind wave packets and scalloped cloud cells.
+            // Integer-periodic coordinates keep the world tile seamless;
+            // a slow warp and regime avoid one repeated roll direction.
+            const float bend=.12f*(canopy::noise(u,v,3,seed+731)-.5f);
+            const float region=smooth((canopy::noise(u,v,3,seed+733)-.30f)/.40f);
+            const float wave=canopy::noise(u+v+bend,2.f*(v-u),7,seed+735);
+            const float cell=canopy::noise(2.f*(u+v),u-v-bend,7,seed+737);
+            const float scallop=smooth((.58f-mix(wave,cell,region))/.38f);
             formations[std::size_t(y)*width+x]={
                 smooth((canopy::noise(u,v,4,seed+727)-.32f)/.42f),
-                canopy::noise(u+v,2.f*(v-u),5,seed+729)};
+                canopy::noise(u+v,2.f*(v-u),5,seed+729),scallop};
         }
         const bool growing=wetThreshold<clearThreshold;
         // The canopy supplies broad coverage, not vertical extrusion of
@@ -309,16 +324,20 @@ struct Volume {
             // Both endpoints stay inside the previous envelope, keeping
             // empty-space culling conservative without adding overdraw.
             const float sheet=profile.sheet;
-            const float fairRoof=ceiling-.12f*sheet-.065f*(1.f-tower)*(1.f-profile.roll);
-            const float rainRoof=ceiling-.12f*sheet*(1.f-tower);
-            const float bottom=smooth((h-floor)/.075f);
+            // Erode only portions of shallow rolls and billow crowns,
+            // preserving the mass of strong cores and the support budget.
+            const float scallop=.043f*profile.scallop*mix(.45f,1.f,sheet);
+            const float fairRoof=ceiling-.12f*sheet-.065f*(1.f-tower)*(1.f-profile.roll)-scallop;
+            const float rainRoof=ceiling-.12f*sheet*(1.f-tower)-scallop;
+            const float baseErosion=.052f*sheet*profile.scallop*(1.f-tower);
+            const float bottom=smooth((h-floor-baseErosion)/.075f);
             const float topTaper=.065f*smooth((h-base+.01f)/.27f);
             // Erode weak edges with a billow-shaped detail octave instead
             // of coating the whole formation in uniform high-frequency fuzz.
             const float edgeDetail=(n3-.5f)*(.095f+.055f*(1.f-tower));
             const float f=broad+.29f*(n1-.5f)+.165f*(n2-.5f)+edgeDetail-topTaper;
             const auto i=(std::size_t(z)*width+y)*width+x;
-            const float gap=.036f*sheet*(1.f-profile.roll);
+            const float gap=sheet*(.036f*(1.f-profile.roll)+.009f*profile.scallop);
             fields[0][i]=bottom*smooth((fairRoof-h)/.075f)*smooth((f-gap-clearThreshold+.006f)/.065f);
             // Reduced/equal bad-weather density keeps the same profile
             // with its own threshold (including the disabled rain endpoint).
@@ -329,6 +348,7 @@ struct Volume {
         // Release the formation scratch before allocating lighting columns.
         std::vector<Formation>().swap(formations);
         for(int weather=0;weather<2;++weather)shadeField(s,fields[weather],weather);
+        canopy::matchTransparentLuminance(pixels);
         buildOccupancy();
     }
     // Lighting and extinction are separate: changing shadow settings never
@@ -671,6 +691,13 @@ inline void buildMesh(MeshType& m,const Settings& s,const View& view,const Range
     static thread_local unsigned previousWeather=0;
     static thread_local bool previousPrecise=false;
     bool cacheValid=false;
+    // A growing cloud field typically has clear support wholly inside
+    // rain support, at both rectangle and fine-slice resolution. Then the
+    // mixed support is *exactly* the wet support: keep the root and vertex
+    // caches hot when the texture lerp reaches or leaves the rain endpoint.
+    // Reverse-density and allocation fallback paths retain their union.
+    if constexpr(Fast)if(volume&&weather>.001f&&volume->planeClearSubset&&
+        !volume->rectangleMask[1].empty()&&volume->rectangleMask[2].empty())weather=1.f;
     const unsigned weatherMask=(weather<.999f?1u:0u)|(weather>.001f?2u:0u);
     const int rootsX=x1-x0+1,rootsY=y1-y0+1,rootsZ=(nz+BrickSteps/2-1)/(BrickSteps/2);
     if constexpr(Fast)if(volume) {
@@ -779,7 +806,8 @@ inline void buildMesh(MeshType& m,const Settings& s,const View& view,const Range
     // sides of subdivision. The smaller patches resolve angular weighting
     // and fog accurately where they subtend a large screen area.
     const auto collect=[&](auto&& self,Brick b,bool pretested)->void {
-        if((!pretested&&(b.nearest>=levels.end*levels.end||!inView(b)))||!occupied(b))return;
+        if(!pretested&&(b.nearest>=levels.end*levels.end||!inView(b)))return;
+        if((!pretested||!Fast)&&!occupied(b))return;
         const int n=std::max({b.last[0]-b.first[0],b.last[1]-b.first[1],b.last[2]-b.first[2]});
         b.axes=axisMask(b,view.pos);
         // Diagonal views need finer patches so alpha interpolation doesn't
@@ -828,7 +856,12 @@ inline void buildMesh(MeshType& m,const Settings& s,const View& view,const Range
                 if(nearest>=endSq)continue;
                 const Brick b{{bx.first,by.first,bz.first},{bx.last,by.last,bz.last},
                     {bx.lo,by.lo,bz.lo},{bx.hi,by.hi,bz.hi},nearest};
-                if(inView(b))parents.push_back(b);
+                if(inView(b)) {
+                    // Empty root bricks cannot contribute any fragment.
+                    // Reject before sorting, not after entering recursion.
+                    if constexpr(Fast)if(!occupied(b))continue;
+                    parents.push_back(b);
+                }
             }
         }
     }

@@ -9,6 +9,18 @@ constexpr int Segments=32, Rings=8, VertexCount=1+Segments*Rings;
 constexpr int IndexCount=Segments*(1+2*(Rings-1))*3;
 constexpr int EconomySize=512, DetailSize=1024;
 struct Pixel { std::uint8_t r,g,b,a; };
+// Fixed-function straight-alpha LERP blends luminance independently of
+// opacity. Give a fully transparent endpoint the other endpoint's shade,
+// rather than white, so an emerging/disappearing cloud does not flash white.
+// The original opacity and support of each endpoint are untouched.
+inline void matchTransparentLuminance(std::array<std::vector<Pixel>,2>& layers) {
+    if(layers[0].size()!=layers[1].size())return;
+    for(std::size_t i=0;i<layers[0].size();++i) {
+        auto& a=layers[0][i];auto& b=layers[1][i];
+        if(!a.a&&b.a)a={b.r,b.g,b.b,0};
+        else if(a.a&&!b.a)b={a.r,a.g,a.b,0};
+    }
+}
 static_assert(sizeof(Pixel)==4);
 inline int textureSize(const Settings& s) { return s.cumulusDetail?DetailSize:EconomySize; }
 inline float fract(float x) { return x-std::floor(x); }
@@ -244,8 +256,8 @@ inline const auto& directions() {
 }
 // Player altitude, NOT camera height or pitch. Begin just below the
 // physical canopy and finish at the canopy; the same curve on descent.
-// At the defaults this is 442.4m -> 632m above sea level.
-constexpr float HandoverRatio=.70f;
+// At the defaults this is 410.8m -> 632m above sea level.
+constexpr float HandoverRatio=.65f;
 inline float handover(const Settings& s,float playerZ) {
     if(!s.hybridClouds||!std::isfinite(playerZ))return 0.f;
     const float height=altitude(s);

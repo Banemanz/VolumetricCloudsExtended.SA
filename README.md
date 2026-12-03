@@ -11,7 +11,7 @@ Procedural, world-space clouds with a continuous 3D cloud deck, distant cloud co
 ## Features
 
 - World-space cloud formations that drift with the game's wind.
-- Varied cumulus, rolling cloud banks, rain formations and high wisps, with smooth weather and altitude transitions.
+- Varied cumulus, rain banks, irregular cloud rolls and high wisps, with smooth weather and altitude transitions.
 - Detailed nearby clouds and an efficient distant cloud representation.
 - Baked skylight, soft self-shadows, and timecycle-aware golden-hour coloration.
 - Adjustable cloud coverage, heights, draw distance, and atmospheric haze.

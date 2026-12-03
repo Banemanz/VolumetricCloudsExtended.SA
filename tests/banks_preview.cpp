@@ -14,7 +14,9 @@ int main(int argc,char** argv) {
     const std::string name=argv[1],path=argv[2];
     const bool rain=name=="rain"||name=="rainflight"||name=="rainhigh"||name=="rainabove",cloudy=name=="cloudy"||name=="cloudyflight"||name=="cloudyhigh"||name=="cloudyabove",night=name=="night";
     const bool dawnFlight=name=="dawn"||name=="dawnmove",dawnGround=name=="dawnground",dawnAbove=name=="dawnabove";
-    const bool dawn=dawnFlight||dawnGround||dawnAbove;
+    const bool dawn=dawnFlight||dawnGround||dawnAbove||name=="horizondusk";
+    const bool horizon=name=="horizondusk";
+    const bool transition=name=="transition25"||name=="transition50"||name=="transition75";
     const Palette p=night?Palette{{18,25,34},{42,50,52},{},{}}:
         rain?Palette{{61,78,92},{134,145,146},{},{}}:cloudy?Palette{{99,136,165},{168,199,210},{},{}}:dawn?Palette{{160,240,235},{255,174,80},{},{}}:Palette{{36,145,220},{151,220,245},{},{}};
     const Vec sun=night?Vec{0,-1,-.8f}:dawn?Vec{-.8f,-.5f,.15f}:Vec{-.65f,-.35f,.85f};
@@ -25,13 +27,15 @@ int main(int argc,char** argv) {
     if(name=="long")s.cloudDrawDistance=12000;
     if(name=="nobillboard"||reference)s.farBillboards=false;
     const int type=rain?8:cloudy?4:1;
-    const auto climate=weather::formations(s,weather::sample({type,type,0,rain||cloudy?1.f:0.f,0,0,0,0,false,false}));
-    const float pitch=name=="ground"||name=="canopy"||name=="night"||dawnGround||(name=="rain"||name=="cloudy")?.38f:
+    const float t=name=="transition25"?.25f:name=="transition50"?.5f:.75f;
+    auto climate=weather::formations(s,weather::sample(transition?weather::Input{1,8,t,t,0,0,0,0,false,false}:weather::Input{type,type,0,rain||cloudy?1.f:0.f,0,0,0,0,false,false}));
+    climate.coverage=weather::textureBlend(climate.coverage);
+    const float pitch=horizon?.05f:transition?.38f:name=="ground"||name=="canopy"||name=="night"||dawnGround||(name=="rain"||name=="cloudy")?.38f:
         name=="upper"? .22f:(name=="high"||name=="cloudyhigh"||name=="rainhigh")? .04f:(name=="above"||name=="cloudyabove"||name=="rainabove"||dawnAbove)?-.25f:name=="zenith"?1.4f:-.04f;
     const Vec f=dawnFlight?unit(Vec{.96f,-.27f,-.17f}):Vec{0,std::cos(pitch),std::sin(pitch)};
     const Vec right=unit(cross(f,{0,0,1})),up=cross(right,f);
     View view{{-1639,1817,name=="upper"?760.f:(name=="high"||name=="cloudyhigh"||name=="rainhigh")?1250.f:(name=="above"||name=="cloudyabove"||name=="rainabove"||dawnAbove)?860.f:(name=="flight"||name=="rainflight"||name=="cloudyflight")?673.f:name=="entry"?535.f:name=="handover0"?443.f:name=="handover1"?490.f:name=="handover2"?570.f:name=="handover3"?632.f:30.f},right,up,f,2200,1};
-    if(name=="ground"||name=="canopy"||name=="rain"||name=="cloudy"||name=="night"||name=="zenith"||dawnGround)view.pos={2266,-1271,30};
+    if(name=="ground"||name=="canopy"||name=="rain"||name=="cloudy"||name=="night"||name=="zenith"||dawnGround||horizon||transition)view.pos={2266,-1271,30};
     if(name=="midair"||name=="long"||name=="short"||name=="nobillboard"){view.pos={2532.6f,-905.3f,name=="midair"?490.f:673.f};}
     if(dawnFlight)view.pos={name=="dawn"?2164.f:2255.f,name=="dawn"?-1265.f:-1341.f,673.f};
     canopy::Map map;map.build(canopy::textureSize(s),s.seed);map.shadeWeatherLayers(s);

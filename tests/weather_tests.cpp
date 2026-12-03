@@ -40,6 +40,55 @@ int main() {
     CHECK(weather::formations(s,sunny).coverage==0 && weather::formations(s,forced).coverage==1);
     CHECK(weather::formations(s,fog).coverage<weather::formations(s,cloudy).coverage);
     CHECK(weather::formations(s,sand).coverage<weather::formations(s,fog).coverage);
+    // A forced switch should not pop, and all consumers see one shared
+    // state even if rendering is called twice in a game frame.
+    for(int fps:{20,30,60,144}) {
+        weather::Transition fade;
+        CHECK(fade.update(sunny,0,0).coverage==0);
+        float last=0.f;const float dt=50.f/fps;
+        for(int i=1;i<=fps;++i) {
+            const auto next=fade.update(rainy,dt,i);
+            CHECK(next.coverage>last&&next.coverage<1.f&&next.storm==next.coverage);
+            CHECK(fade.update(rainy,dt,i).coverage==next.coverage);
+            last=next.coverage;
+        }
+        CHECK(close(last,1.f-std::exp(-1.f/.55f),.00001f));
+        auto luminous=rainy;luminous.flash=true;
+        CHECK(fade.update(luminous,dt,fps).flash);
+        CHECK(fade.update(rainy,0,fps+1).coverage==last);
+        CHECK(!fade.update(rainy,0,fps+1).flash);
+        for(int i=fps+2;i<=fps*7;++i)fade.update(rainy,dt,i);
+        CHECK(fade.current.coverage==1.f&&fade.current.storm==1.f);
+        const auto reversal=fade.update(sand,dt,fps*7+1);
+        CHECK(reversal.coverage<1.f&&reversal.coverage>sand.coverage&&reversal.dust>0.f&&reversal.dust<1.f);
+        const auto reversing=fade.update(rainy,dt,fps*7+2);
+        CHECK(reversing.coverage>reversal.coverage&&reversing.dust<reversal.dust);
+        fade={};CHECK(fade.update(extra,0,0).extraSunny==1.f);
+    }
+    float previous=-1.f;
+    for(int i=0;i<=10000;++i) {
+        const float c=i/10000.f,q=weather::textureBlend(c);
+        CHECK(q>=previous&&std::abs(q-c)<=.5f/255.f+.000001f);
+        CHECK(canopy::byte(q*255.f)==canopy::byte(c*255.f));
+        CHECK((q<.999f)==(canopy::byte(q*255.f)<255));
+        CHECK((q>.001f)==(canopy::byte(q*255.f)>0));
+        previous=q;
+    }
+    // Zero-opacity color matching changes neither support nor visible
+    // texels; test both endpoints and entirely empty texture locations.
+    std::array<std::vector<canopy::Pixel>,2> pair{{
+        {{255,255,255,0},{128,128,128,93},{160,160,160,100},{255,255,255,0}},
+        {{80,80,80,64},{255,255,255,0},{120,120,120,127},{255,255,255,0}}}};
+    const auto before=pair;
+    canopy::matchTransparentLuminance(pair);
+    for(int k=0;k<2;++k)for(std::size_t i=0;i<pair[k].size();++i) {
+        CHECK(pair[k][i].a==before[k][i].a);
+        if(before[k][i].a)CHECK(pair[k][i].r==before[k][i].r);
+        else CHECK(pair[k][i].r==(before[1-k][i].a?before[1-k][i].r:255));
+    }
+    // The native fixed-function straight-alpha interpolation no longer
+    // turns a newly emerging dark texel white at small blend factors.
+    CHECK(mix(float(pair[0][0].r),float(pair[1][0].r),.1f)==80.f);
     const Palette noon{{35,145,220},{151,220,245},{},{}},overcast{{70,82,99},{130,139,145},{},{}},
         dark{{15,22,32},{35,48,49},{},{}};
     const Vec sun{-.65f,-.35f,.85f};

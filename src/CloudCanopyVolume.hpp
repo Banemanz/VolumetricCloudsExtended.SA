@@ -52,6 +52,7 @@ inline void project(const Settings& s,const banks::Volume& volume,int size,MaskP
             out[std::size_t(y)*size+x]={g,g,g,canopy::byte(opacity*255.f)};
         }
     }
+    canopy::matchTransparentLuminance(masks);
 }
 constexpr int ReliefSize=8;
 struct Relief {

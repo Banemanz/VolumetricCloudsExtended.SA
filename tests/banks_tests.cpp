@@ -261,8 +261,8 @@ int main() {
         previousRange=local.end;
     }
     CHECK(previousRange==full.end);
-    CHECK(canopy::HandoverRatio==.70f&&std::abs(canopy::altitude(s)-632.f)<.001f);
-    CHECK(canopy::handover(s,442.4f)<.00001f&&canopy::handover(s,632.f)==1.f);
+    CHECK(canopy::HandoverRatio==.65f&&std::abs(canopy::altitude(s)-632.f)<.001f);
+    CHECK(canopy::handover(s,410.8f)<.00001f&&canopy::handover(s,632.f)==1.f);
     CHECK(canopyVolume::canopyWeight(0.f)==1.f&&canopyVolume::canopyWeight(1.f)==0.f);
     for(int i=0;i<=100;++i) {
         const float w=i/100.f,base=.60f;
@@ -528,7 +528,7 @@ int main() {
         auto config=s;
         if(frame%17==0)config.cloudDrawDistance=4200;
         if(frame%23==0)config.cloudDrawDistance=12000;
-        const float z=std::array<float,8>{30,317,400,442.4f,523,632,635,1000}[frame%8];
+        const float z=std::array<float,10>{30,317,400,410.8f,442.4f,523,632,635,860,1000}[frame%10];
         const float yaw=frame*.13f,pitch=std::sin(frame*.21f)*1.5f;
         const Vec forward=unit(Vec{std::cos(yaw)*std::cos(pitch),std::sin(yaw)*std::cos(pitch),std::sin(pitch)});
         const Vec right=unit(cross(forward,{0,0,1}));
@@ -554,6 +554,15 @@ int main() {
     }
     CHECK(newGpu.geometryHits>=200);
     std::cout<<"PASS: 480 paired frames of GPU, CPU and directional canopy source geometry byte-exact\n";
+    if(b.planeClearSubset&&b.rectangleMask[2].empty()&&!b.rectangleMask[1].empty()) {
+        banks::GpuMesh mixed,wet;mixed.cacheGeometry=true;
+        banks::buildMesh(mixed,s,flight,r,{},.94f,.53f,&b,.5f);
+        banks::buildMesh<false>(wet,s,flight,r,{},.94f,.53f,&b,1.f);
+        CHECK(identical(mixed.vertices,wet.vertices)&&identical(mixed.spans,wet.spans));
+        const auto hits=mixed.geometryHits;
+        banks::buildMesh(mixed,s,flight,r,{},.94f,.53f,&b,1.f);
+        CHECK(mixed.geometryHits==hits+1);
+    }
     // Validate the baked cell support independent of mesh output: every
     // nonzero texel's bilinear support survives whole or split trimming.
     std::size_t supportChecks=0;
@@ -609,7 +618,7 @@ int main() {
     CHECK(raw.indices.empty());
     billboards::buildMesh(culled,s,ground,r,{},atlas,.94f,.53f,.5f,&groundLod);
     CHECK(!culled.indices.empty());
-    std::cout<<"PASS: directional canopy at street level; continuous complementary LOD through the 70% player-Z handover\n";
+    std::cout<<"PASS: directional canopy at street level; continuous complementary LOD through the 65% player-Z handover\n";
     std::size_t countAlpha[2]{};
     for(int i=0;i<2;++i)for(auto p:atlas.pixels[i])countAlpha[i]+=p.a;
     CHECK(countAlpha[1]>countAlpha[0]&&countAlpha[0]>0);

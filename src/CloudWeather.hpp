@@ -38,6 +38,44 @@ inline State formations(const Settings& s,State w) {
     if(s.badWeatherDensityMultiplier>1.f)w.coverage*=mix(.72f,1.f,w.storm);
     return w;
 }
+// SA time steps are in 1/50-second units. One shared transition for all
+// world representations; no field regeneration on weather changes. Filter
+// abrupt script/weather-zone switches as well as ordinary native ramps.
+struct Transition {
+    State current{};
+    std::uint32_t frame{};
+    bool ready{};
+    State update(State target,float dt,std::uint32_t frameId) {
+        if(!ready) {current=target;frame=frameId;ready=true;}
+        else if(frame!=frameId) {
+            frame=frameId;
+            if(std::isfinite(dt)&&dt>0.f&&
+               (current.coverage!=target.coverage||current.storm!=target.storm||
+                current.fog!=target.fog||current.dust!=target.dust||current.extraSunny!=target.extraSunny)) {
+                // Exponential response composes across frame rates; cap
+                // very long stalls. Snap at sub-byte differences so stable
+                // endpoint textures eventually use their single-stage path.
+                const float a=1.f-std::exp(-std::min(dt,5.f)/27.5f);
+                const auto approach=[&](float x,float y) {
+                    return std::abs(x-y)<=.0005f?y:mix(x,y,a);
+                };
+                current.coverage=approach(current.coverage,target.coverage);
+                current.storm=approach(current.storm,target.storm);
+                current.fog=approach(current.fog,target.fog);
+                current.dust=approach(current.dust,target.dust);
+                current.extraSunny=approach(current.extraSunny,target.extraSunny);
+            }
+        }
+        // Lightning is a transient native effect, never a weather fade.
+        current.flash=target.flash;
+        return current;
+    }
+};
+// Geometry selection must agree with the D3D9 texture factor, including
+// the exact clear/rain endpoints and capability-dependent single textures.
+inline float textureBlend(float coverage) {
+    return float(unsigned(sat(coverage)*255.f+.5f))/255.f;
+}
 inline float visibility(const State& w) {return sat((1.f-.78f*w.dust)*(1.f-.33f*w.fog));}
 inline float clearOpacity(const State& w) {return 1.f-.68f*w.extraSunny;}
 } // namespace vc::weather
