@@ -45,21 +45,21 @@ struct PhaseScope {
 __declspec(naked) static void Filter() {
     __asm {
         cmp [edi-2Ch], ebx
-        jz reject
+        jz vc_sun_skip_record
         cmp byte ptr [filterPhase], 0
-        je accept
+        je vc_sun_accept_record
         cmp dword ptr [edi-2Ch], 2
-        ja other
+        ja vc_sun_other_record
         cmp byte ptr [filterPhase], 2
-        je reject
-        jmp accept
-    other:
+        je vc_sun_skip_record
+        jmp vc_sun_accept_record
+    vc_sun_other_record:
         cmp byte ptr [filterPhase], 1
-        je reject
-    accept:
+        je vc_sun_skip_record
+    vc_sun_accept_record:
         cmp [edi-2Ch], ebx
         jmp dword ptr [resumeAccept]
-    reject:
+    vc_sun_skip_record:
         cmp [edi-2Ch], ebx
         jmp dword ptr [resumeSkip]
     }
