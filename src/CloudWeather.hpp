@@ -30,6 +30,14 @@ inline State sample(const Input& input) {
     const float cover=std::max(cloud,input.scriptRain?precip:0.f)*(1.f-.75f*dustAmount)*(1.f-.28f*fogAmount);
     return {sat(cover),sat(precip),sat(fogAmount),sat(dustAmount),sat(input.extraSunny),input.lightning};
 }
+// Use the existing two density endpoints as a continuous formation gradient.
+// Native CLOUDY and RAINY both report full coverage; reserve the last part
+// of the blend for precipitating banks rather than switching texture sets.
+inline State formations(const Settings& s,State w) {
+    // Honor explicitly equal/reduced bad-weather coverage, including zero.
+    if(s.badWeatherDensityMultiplier>1.f)w.coverage*=mix(.72f,1.f,w.storm);
+    return w;
+}
 inline float visibility(const State& w) {return sat((1.f-.78f*w.dust)*(1.f-.33f*w.fog));}
 inline float clearOpacity(const State& w) {return 1.f-.68f*w.extraSunny;}
 } // namespace vc::weather

@@ -31,7 +31,15 @@ int main() {
         const auto wet=weather::sample({4,8,t,1.f,0,0,0,0,false,false});
         CHECK(close(to.coverage,t)&&close(to.storm,t)&&close(from.coverage,1.f-t)&&close(from.storm,1.f-t));
         CHECK(wet.coverage==1 && close(wet.storm,t));
+        const auto formation=weather::formations(s,wet);
+        CHECK(close(formation.coverage,mix(.72f,1.f,t)));
+        CHECK(formation.storm==wet.storm && formation.flash==wet.flash);
+        CHECK(close(weather::formations(s,to).coverage,t*mix(.72f,1.f,t)));
+        CHECK(close(weather::formations(s,from).coverage,(1.f-t)*mix(.72f,1.f,1.f-t)));
     }
+    CHECK(weather::formations(s,sunny).coverage==0 && weather::formations(s,forced).coverage==1);
+    CHECK(weather::formations(s,fog).coverage<weather::formations(s,cloudy).coverage);
+    CHECK(weather::formations(s,sand).coverage<weather::formations(s,fog).coverage);
     const Palette noon{{35,145,220},{151,220,245},{},{}},overcast{{70,82,99},{130,139,145},{},{}},
         dark{{15,22,32},{35,48,49},{},{}};
     const Vec sun{-.65f,-.35f,.85f};
@@ -48,6 +56,7 @@ int main() {
     CHECK(close(banks::bankLight(n,rainy).r,n.bright.r));
     CHECK(banks::bankLight(lightning,flash).r==255);
     Settings reduced=s;reduced.badWeatherDensityMultiplier=.45f;
+    CHECK(weather::formations(reduced,cloudy).coverage==1);
     // At full geometry opacity the optical union reproduces the actual
     // clear and overcast endpoint alpha maps, including reversed density.
     for(const auto& cfg:{s,reduced}) {
@@ -90,13 +99,31 @@ int main() {
     for(std::size_t i=0;i<voxelCount;i+=31) {
         CHECK(endpoint(i,sunny)==volume.pixels[0][i].a);
         CHECK(endpoint(i,rainy)==volume.pixels[1][i].a);
+        const auto overcastFormation=weather::formations(s,cloudy);
+        CHECK(close(endpoint(i,overcastFormation),mix(float(volume.pixels[0][i].a),float(volume.pixels[1][i].a),.72f)));
         const auto midway=weather::sample({1,8,.5f,.5f,0,0,0,0,false,false});
         CHECK(close(endpoint(i,midway),.5f*(volume.pixels[0][i].a+volume.pixels[1][i].a)));
     }
+    // Morphology changes with weather, not just uniform optical density:
+    // some columns gain deeper crowns while rain connects lower gaps.
+    int openedColumns=0,deepenedColumns=0,flatColumns=0;
+    for(int y=0;y<volume.width;++y)for(int x=0;x<volume.width;++x) {
+        int crown[2]={-1,-1};
+        for(int z=0;z<volume.depth;++z)for(int layer=0;layer<2;++layer)
+            if(volume.pixels[layer][volume.index(x,y,z)].a>=24)crown[layer]=z;
+        if(crown[0]<0&&crown[1]>=0)++openedColumns;
+        if(crown[0]>=0&&crown[1]>=crown[0]+3)++deepenedColumns;
+        if(crown[0]>=0&&crown[1]==crown[0])++flatColumns;
+    }
+    CHECK(openedColumns>100 && deepenedColumns>100 && flatColumns>100);
     // Density multiplier below 1 is valid, including zero in bad weather.
     Settings less=s;less.badWeatherDensityMultiplier=0;
     banks::Volume reducedVolume;reducedVolume.build(less,map);
     for(std::size_t i=0;i<voxelCount;i+=31)CHECK(reducedVolume.pixels[1][i].a==0);
+    less.badWeatherDensityMultiplier=1;
+    reducedVolume.build(less,map);
+    CHECK(std::memcmp(reducedVolume.pixels[0].data(),reducedVolume.pixels[1].data(),voxelCount*sizeof(canopy::Pixel))==0);
+    std::cout<<"Formation morphology: "<<openedColumns<<" rain-filled columns, "<<deepenedColumns<<" taller crowns, "<<flatColumns<<" unchanged crowns\n";
     std::cout<<"PASS: native weather transitions and forced switches, residual rain, fog/dust, extrasunny, lightning, "
         "static canopy endpoint opacity and reversed density, volume endpoint interpolation and live lighting\n";
 }

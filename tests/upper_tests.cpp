@@ -27,6 +27,22 @@ int main() {
     }
     CHECK(std::memcmp(atlas.pixels[0].data(),atlas.pixels[1].data(),atlas.pixels[0].size()*sizeof(canopy::Pixel))==0);
     for(auto b:field.bounds)CHECK(b.x1>b.x0&&b.y1>b.y0);
+    // No new atlas slots; the three families have distinct baked support.
+    double alpha[3]={};int slots[3]={};
+    for(int variant=0;variant<upper::Variants;++variant) {
+        for(int view=0;view<upper::Views;++view) {
+            const int slot=upper::FirstSlot+variant*upper::Views+view;
+            const int ox=slot%(upper::AtlasSize/upper::Tile)*upper::Tile,oy=slot/(upper::AtlasSize/upper::Tile)*upper::Tile;
+            ++slots[variant/3];
+            for(int y=0;y<upper::Tile;++y)for(int x=0;x<upper::Tile;++x)
+                alpha[variant/3]+=atlas.pixels[0][std::size_t(oy+y)*upper::AtlasSize+ox+x].a;
+        }
+    }
+    CHECK(alpha[2]/slots[2]<.5*alpha[0]/slots[0]);
+    for(const auto& c:field.cells) {
+        CHECK(c.variant<upper::Variants);
+        if(c.variant>=3)CHECK(c.height<.42f);
+    }
     const auto full=cloudRange(s);
     auto& c=field.cells[0];
     auto p=upper::center(s,c,5,-2,{});

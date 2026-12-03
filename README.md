@@ -2,16 +2,16 @@
 
 An enhanced volumetric cloud renderer for **Grand Theft Auto: San Andreas (1.0 US)**.
 
-Procedural, world-space clouds with a continuous 3D cloud deck, distant cloud coverage, and scattered high-altitude clouds. Designed to look consistent from the ground and during flight, with an emphasis on performance on older hardware.
+Procedural, world-space clouds with a continuous 3D cloud deck, distant cloud coverage, and varied high-altitude clouds. Designed to look consistent from the ground and during flight, with an emphasis on performance on older hardware.
 
 ![Cloud renderer preview from the ground](docs/previews/ground.jpg)
 
-*Offline renderer preview using a synthetic sky, not an in-game screenshot. See also [above the cloud deck](docs/previews/above-deck.jpg) and [high-altitude flight](docs/previews/high-altitude.jpg).*
+*Offline renderer preview using a synthetic sky, not an in-game screenshot. See also [above the cloud deck](docs/previews/above-deck.jpg), [high-altitude flight](docs/previews/high-altitude.jpg), and [weather comparison](docs/previews/weather-types.jpg).*
 
 ## Features
 
 - World-space cloud formations that drift with the game's wind.
-- Smooth weather, time-of-day, and altitude transitions.
+- Varied cumulus, rolling cloud banks, rain formations and high wisps, with smooth weather and altitude transitions.
 - Detailed nearby clouds and an efficient distant cloud representation.
 - Adjustable cloud coverage, heights, draw distance, and atmospheric haze.
 - Optional classic crossed and clustered cloud renderers.

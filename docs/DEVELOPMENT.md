@@ -38,7 +38,7 @@ GitHub Actions runs the same Win32 build, regression tests, and cache generation
 | `tools/` | Cache generation |
 | `VolumetricCloudsExtended.defaults.ini` | Documented default settings |
 
-The plugin verifies the native volumetric-cloud call at `0x53E1B4` (target `0x716380`) and the opening calls in RenderEffects. It draws clouds before native translucent effects, after the scene depth is populated, and skips the late duplicate. If the opening sequence is modified, it retains the original cloud slot rather than overwriting another mod's hook. Replacing or disabling the late call also disables the early custom pass. The default renderer uses a shared procedural density field, directional projections, and world-fixed 3D texture slices. It preserves the original scene depth and restores D3D9 state after rendering. Geometry/texture support culling and optional distant half-resolution accumulation reduce overdraw; near volume remains full-resolution. Upper clouds reuse the existing directional atlas. Classic modes and capability-dependent fallbacks remain available.
+The plugin verifies the native volumetric-cloud call at `0x53E1B4` (target `0x716380`) and the opening calls in RenderEffects. It draws clouds before native translucent effects, after the scene depth is populated, and skips the late duplicate. If the opening sequence is modified, it retains the original cloud slot rather than overwriting another mod's hook. Replacing or disabling the late call also disables the early custom pass. The default renderer uses a shared procedural density field, directional projections, and world-fixed 3D texture slices. It preserves the original scene depth and restores D3D9 state after rendering. Geometry/texture support culling and optional distant half-resolution accumulation reduce overdraw; near volume remains full-resolution. Weather-dependent formation profiles are baked into the same two density endpoints, so canopy, impostors, and volume share shape and weather transitions. Upper billows, lenses, and wisps reuse the 24 reserved directional atlas tiles; their seeded density varies smoothly with weather. No additional textures or draw passes are required. Classic modes and capability-dependent fallbacks remain available.
 
 The two native solar corona IDs (1 and 2) are rendered before custom clouds using the verified native corona-loop filter. Other coronas remain in the normal effects pass; incompatible corona hooks retain native ordering. The filter does not depend on the corona array address or capacity.
 
@@ -62,7 +62,7 @@ To reproduce an offline preview (Python, NumPy, Pillow):
 
 ```sh
 g++ -std=c++17 -O2 tests/banks_preview.cpp -o /tmp/banks_preview
-python tests/banks_preview.py /tmp/banks_preview /tmp/cloud-previews ground above high
+python tests/banks_preview.py /tmp/banks_preview /tmp/cloud-previews ground cloudy rain above cloudyabove rainabove high
 ```
 
 Engine reference: [gta-reversed](https://github.com/gta-reversed/gta-reversed), particularly the native cloud, weather, timecycle, and effects-rendering code.

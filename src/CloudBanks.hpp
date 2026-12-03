@@ -265,7 +265,11 @@ struct Volume {
         width=s.cumulusDetail?DetailWidth:Width;
         depth=s.cumulusDetail?DetailDepth:Depth;
         const auto count=std::size_t(width)*width*depth;
-        std::vector<float> rho(count),coverage(count);
+        std::array<std::vector<float>,2> fields{std::vector<float>(count),std::vector<float>(count)};
+        // A periodic mesoscale regime and oblique roll field determine the
+        // local cloud family. Bake once per column, not once per voxel.
+        struct Formation {float sheet,roll;};
+        std::vector<Formation> formations(std::size_t(width)*width);
         const auto seed=std::uint32_t(s.seed);
         const float base=sat((canopy::altitude(s)-s.minSpawnZ)/std::max(1.f,s.maxSpawnZ-s.minSpawnZ));
         const float clearThreshold=canopy::threshold(s,0)+.026f,wetThreshold=canopy::threshold(s,1)+.026f;
@@ -273,10 +277,17 @@ struct Volume {
             return .52f*map.sample(u,v)+.12f*(map.sample(u+.018f,v)+map.sample(u-.018f,v)
                 +map.sample(u,v+.018f)+map.sample(u,v-.018f));
         };
+        for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
+            const float u=(x+.5f)/width,v=(y+.5f)/width;
+            formations[std::size_t(y)*width+x]={
+                smooth((canopy::noise(u,v,4,seed+727)-.32f)/.42f),
+                canopy::noise(u+v,2.f*(v-u),5,seed+729)};
+        }
+        const bool growing=wetThreshold<clearThreshold;
         // The canopy supplies broad coverage, not vertical extrusion of
         // every fine 2D detail. 3D billow noise distorts both shape and
         // footprint with height; dense cores have rounded, tapering tops.
-        for(int z=0;z<depth;++z)for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
+        for(int z=1;z<depth-1;++z)for(int y=0;y<width;++y)for(int x=0;x<width;++x) {
             const float u=(x+.5f)/width,v=(y+.5f)/width,h=(z+.5f)/depth;
             const float n1=noise3(u,v,h,16,5,seed+711);
             const float n2=noise3(u,v,h,36,12,seed+713);
@@ -290,25 +301,36 @@ struct Volume {
             // Correlated strong coverage has deeper crowns, while the
             // low-coverage formations retain the smaller-scale silhouette.
             const float ceiling=base+.035f+.46f*tower+.18f*(n1-.5f)+.060f*(n2-.5f);
-            const float vertical=smooth((h-floor)/.075f)*smooth((ceiling-h)/.075f);
+            const auto profile=formations[std::size_t(y)*width+x];
+            // Shallow, elongated humilis/stratocumulus alternate with
+            // rounded cumulus. Rain fills intervening low rolls and allows
+            // deeper congestus-like crowns in the same world-space cores.
+            // Both endpoints stay inside the previous envelope, keeping
+            // empty-space culling conservative without adding overdraw.
+            const float sheet=profile.sheet;
+            const float fairRoof=ceiling-.12f*sheet-.065f*(1.f-tower)*(1.f-profile.roll);
+            const float rainRoof=ceiling-.12f*sheet*(1.f-tower);
+            const float bottom=smooth((h-floor)/.075f);
             const float topTaper=.065f*smooth((h-base+.01f)/.27f);
             // Erode weak edges with a billow-shaped detail octave instead
             // of coating the whole formation in uniform high-frequency fuzz.
             const float edgeDetail=(n3-.5f)*(.095f+.055f*(1.f-tower));
             const float f=broad+.29f*(n1-.5f)+.165f*(n2-.5f)+edgeDetail-topTaper;
             const auto i=index(x,y,z);
-            coverage[i]=f;
-            rho[i]=z==0||z==depth-1?0.f:vertical;
+            const float gap=.036f*sheet*(1.f-profile.roll);
+            fields[0][i]=bottom*smooth((fairRoof-h)/.075f)*smooth((f-gap-clearThreshold+.006f)/.065f);
+            // Reduced/equal bad-weather density keeps the same profile
+            // with its own threshold (including the disabled rain endpoint).
+            const float roof=growing?rainRoof:fairRoof;
+            const float erosion=growing?gap*smooth((h-base+.06f)/.20f):gap;
+            fields[1][i]=bottom*smooth((roof-h)/.075f)*smooth((f-erosion-wetThreshold+.006f)/.065f);
         }
         for(int weather=0;weather<2;++weather) {
             pixels[weather].resize(count);
-            const float threshold=weather?wetThreshold:clearThreshold;
             const float density=s.cumulusDensity*s.opacity*smooth(float(target(s,float(weather)))/30.f);
             // Reuse a scalar endpoint field for a short baked light integration.
             // This is a one-time CPU calculation, not a shader/raymarch at draw.
-            std::vector<float> dField(count);
-            for(std::size_t i=0;i<count;++i)
-                dField[i]=rho[i]*smooth((coverage[i]-threshold+.006f)/.065f);
+            const auto& dField=fields[weather];
             const float xyStep=canopy::tileWorldSize(s)/width;
             const float zStep=(s.maxSpawnZ-s.minSpawnZ)/depth;
             const int lateralStep=std::max(1,int(std::round(35.f/std::max(1.f,xyStep))));

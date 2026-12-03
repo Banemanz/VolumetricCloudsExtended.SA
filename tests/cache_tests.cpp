@@ -22,7 +22,7 @@ int main(){
     CHECK(v.rectangleMask==lv.rectangleMask&&v.planeSupport==lv.planeSupport);
     // The compressed layout is unchanged, but the art is different.
     // Reject older versions even if they have the same dimensions.
-    for(std::uint32_t version:{1u,2u,3u}) {
+    for(std::uint32_t version:{1u,2u,3u,4u}) {
         auto old=bytes;
         std::memcpy(old.data()+offsetof(vc::cache::Header,version),&version,sizeof(version));
         std::istringstream stale(old);
@@ -33,7 +33,7 @@ int main(){
     CHECK(aRelief.ready&&bRelief.ready&&aRelief.heights==bRelief.heights);
     auto invalid=m;invalid[0][0]={1,2,3,4};std::ostringstream colour;
     CHECK(!vc::cache::save(colour,s,size,invalid,v,a));
-    std::cout<<"Version 4 directional compact cache "<<bytes.size()<<" bytes; old art rejected.\n";
+    std::cout<<"Version "<<vc::cache::Version<<" directional compact cache "<<bytes.size()<<" bytes; old art rejected.\n";
     auto wrong=s;wrong.seed++;std::istringstream badKey(bytes);
     CHECK(!vc::cache::load(badKey,wrong,size,loaded,lv,la));
     auto corrupt=bytes;corrupt[corrupt.size()/2]^=1;std::istringstream badData(corrupt);

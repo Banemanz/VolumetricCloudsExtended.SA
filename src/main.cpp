@@ -721,9 +721,9 @@ void __cdecl RenderClouds() {
         const int index=std::clamp(CTimeCycle::m_CurrentStoredValue,0,15);
         const auto& sun=CTimeCycle::m_VectorToSun[index];
         static_assert(WEATHER_RAINY_SF==8 && WEATHER_RAINY_COUNTRYSIDE==16 && WEATHER_FOGGY_SF==9 && WEATHER_SANDSTORM_DESERT==19);
-        const auto climate=vc::weather::sample({CWeather::OldWeatherType,CWeather::NewWeatherType,CWeather::InterpolationValue,
+        const auto climate=vc::weather::formations(settings,vc::weather::sample({CWeather::OldWeatherType,CWeather::NewWeatherType,CWeather::InterpolationValue,
             CWeather::CloudCoverage,CWeather::Rain,CWeather::Foggyness,CWeather::Sandstorm,CWeather::ExtraSunnyness,
-            CWeather::bScriptsForceRain,CWeather::LightningFlash});
+            CWeather::bScriptsForceRain,CWeather::LightningFlash}));
         const auto light=vc::canopy::liveLighting(settings,palette,{sun.x,sun.y,sun.z},climate);
         modern=EnsureCanopy();
         if(modern && newFrame) canopyDrift.update(settings,windVector,dt);
