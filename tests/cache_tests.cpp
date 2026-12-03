@@ -22,7 +22,7 @@ int main(){
     CHECK(v.rectangleMask==lv.rectangleMask&&v.planeSupport==lv.planeSupport);
     // The compressed layout is unchanged, but the art is different.
     // Reject older versions even if they have the same dimensions.
-    for(std::uint32_t version:{1u,2u,3u,4u}) {
+    for(std::uint32_t version:{1u,2u,3u,4u,5u}) {
         auto old=bytes;
         std::memcpy(old.data()+offsetof(vc::cache::Header,version),&version,sizeof(version));
         std::istringstream stale(old);

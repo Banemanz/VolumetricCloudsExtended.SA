@@ -63,6 +63,64 @@ int main() {
         CHECK(b.pixels[i].size()==std::size_t(banks::Width)*banks::Width*banks::Depth);
         CHECK(std::memcmp(b.pixels[i].data(),other.pixels[i].data(),b.pixels[i].size()*sizeof(canopy::Pixel))==0);
     }
+    // New skylight integration must not depend on a fixed compass bearing.
+    // Use an asymmetric synthetic stack, transpose XY, and compare lighting
+    // and extinction after transposing back (allow one luminance rounding bit).
+    {
+        banks::Volume lit,rotated;
+        lit.width=rotated.width=32;lit.depth=rotated.depth=16;
+        const auto n=std::size_t(lit.width)*lit.width*lit.depth;
+        std::vector<float> field(n),transpose(n);
+        for(int z=1;z<lit.depth-1;++z)for(int y=0;y<lit.width;++y)for(int x=0;x<lit.width;++x) {
+            const float d=sat((1.f-std::abs(x-15.f)/12.f-std::abs(y-12.f)/9.f)*1.8f)
+                *smooth((z-1.f)/3.f)*smooth((14.f-z)/4.f);
+            field[lit.index(x,y,z)]=d;
+            transpose[lit.index(y,x,z)]=d;
+        }
+        // Fit the synthetic volume to the same approximate world voxel size.
+        Settings optical=s;optical.sizeScale=.32f;optical.maxSpawnZ=optical.minSpawnZ+175.f;
+        lit.shadeField(optical,field,0);rotated.shadeField(optical,transpose,0);
+        double upper=0,lower=0;unsigned uppers=0,lowers=0;
+        for(int z=0;z<lit.depth;++z)for(int y=0;y<lit.width;++y)for(int x=0;x<lit.width;++x) {
+            const auto p=lit.pixels[0][lit.index(x,y,z)],q=rotated.pixels[0][rotated.index(y,x,z)];
+            CHECK(p.a==q.a&&std::abs(int(p.r)-int(q.r))<=1);
+            CHECK(p.r==p.g&&p.r==p.b);
+            if(field[lit.index(x,y,z)]>=.6f) {
+                if(z>=9){upper+=p.r;++uppers;}else if(z<=5){lower+=p.r;++lowers;}
+            }
+        }
+        CHECK(uppers&&lowers&&upper/uppers>lower/lowers+12.);
+        optical.cumulusContrast=0;optical.cumulusRimStrength=0;
+        rotated.shadeField(optical,field,0);
+        for(std::size_t i=0;i<n;++i)CHECK(lit.pixels[0][i].a==rotated.pixels[0][i].a);
+        std::cout<<"Skylight: XY transpose symmetry, brighter crowns ("
+            <<upper/uppers<<" vs "<<lower/lowers<<"), luminance/opacity independence\n";
+    }
+    // Compare the refactored sampler to the former eight-address implementation.
+    // Include periodic seams, negative wind coordinates, and clamped Z.
+    {
+        const auto reference=[&](int layer,float u,float v,float w) {
+            const float x=canopy::fract(u)*b.width-.5f,y=canopy::fract(v)*b.width-.5f,z=sat(w)*b.depth-.5f;
+            const int ix=int(std::floor(x)),iy=int(std::floor(y)),iz=int(std::floor(z));
+            const float a=x-ix,bb=y-iy,c=z-iz;
+            const auto interp=[&](auto member) {
+                const auto row=[&](int dy,int dz){return mix(float(b.pixels[layer][b.index(ix,iy+dy,iz+dz)].*member),
+                    float(b.pixels[layer][b.index(ix+1,iy+dy,iz+dz)].*member),a);};
+                return canopy::byte(mix(mix(row(0,0),row(1,0),bb),mix(row(0,1),row(1,1),bb),c));
+            };
+            return canopy::Pixel{interp(&canopy::Pixel::r),interp(&canopy::Pixel::r),interp(&canopy::Pixel::r),interp(&canopy::Pixel::a)};
+        };
+        std::uint32_t rng=85271;
+        const auto random=[&](){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;};
+        for(int i=0;i<100000;++i) {
+            const int layer=i&1;
+            const float u=i%7?random()*10.f-5.f:-1.f,v=i%11?random()*10.f-5.f:0.f,w=random()*2.f-.5f;
+            const auto ref=reference(layer,u,v,w),p=b.sample(layer,u,v,w),q=b.sample<true>(layer,u,v,w);
+            CHECK(std::memcmp(&ref,&p,sizeof(p))==0);
+            CHECK(p.a==q.a&&(!p.a||p.r==q.r));
+        }
+        std::cout<<"PASS: 100000 shared-address trilinear samples byte-exact; transparent atlas shortcut preserves alpha\n";
+    }
     std::uint64_t total[2]{};
     int varied=0,clear=0,wet=0;
     for(int z=0;z<b.depth;++z)for(int y=0;y<b.width;++y)for(int x=0;x<b.width;++x) {

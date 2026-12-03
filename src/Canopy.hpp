@@ -80,7 +80,12 @@ inline Light lighting(const Settings& s,const Palette& p,Vec sun,float weather,f
     const float nightGrey=clamp((skyGrey*.82f+9.f)*s.cumulusNightLight,0.f,95.f);
     const float white=mix(native,248.f,.72f)*(1.f-.20f*storm-.08f*sat(fog));
     const RGB nightColour=mixRGB({nightGrey,nightGrey,nightGrey},scaleRGB(sky,s.cumulusNightLight),.25f);
-    const RGB sunColour{white,white*(1.f-.045f*warm),white*(1.f-.12f*warm)};
+    // Only reinforce golden-hour scatter when the actual timecycle horizon
+    // is warm. Neutral/blue custom palettes, high sun and storm remain neutral.
+    const float horizonWarm=warm*sat((p.skyBottom.r-p.skyBottom.g)/96.f)
+        *sat((p.skyBottom.r-p.skyBottom.b)/128.f);
+    const RGB sunColour{white,white*(1.f-.045f*warm-.115f*horizonWarm),
+        white*(1.f-.12f*warm-.26f*horizonWarm)};
     const RGB bright=mixRGB(nightColour,sunColour,day);
     const RGB ambient=mixRGB(scaleRGB(nightColour,.72f),
         scaleRGB(sunColour,.72f-.16f*storm),day);

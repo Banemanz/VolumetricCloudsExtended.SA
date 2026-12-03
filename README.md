@@ -6,13 +6,14 @@ Procedural, world-space clouds with a continuous 3D cloud deck, distant cloud co
 
 ![Cloud renderer preview from the ground](docs/previews/ground.jpg)
 
-*Offline renderer preview using a synthetic sky, not an in-game screenshot. See also [above the cloud deck](docs/previews/above-deck.jpg), [high-altitude flight](docs/previews/high-altitude.jpg), and [weather comparison](docs/previews/weather-types.jpg).*
+*Offline renderer preview using a synthetic sky, not an in-game screenshot. See also [above the cloud deck](docs/previews/above-deck.jpg), [high-altitude flight](docs/previews/high-altitude.jpg), [weather comparison](docs/previews/weather-types.jpg), and [lighting comparison](docs/previews/lighting-comparison.jpg).*
 
 ## Features
 
 - World-space cloud formations that drift with the game's wind.
 - Varied cumulus, rolling cloud banks, rain formations and high wisps, with smooth weather and altitude transitions.
 - Detailed nearby clouds and an efficient distant cloud representation.
+- Baked skylight, soft self-shadows, and timecycle-aware golden-hour coloration.
 - Adjustable cloud coverage, heights, draw distance, and atmospheric haze.
 - Optional classic crossed and clustered cloud renderers.
 - Preserves the game's native sky, low clouds, fog, and other weather effects.

@@ -39,6 +39,27 @@ int main() {
         }
     }
     CHECK(alpha[2]/slots[2]<.5*alpha[0]/slots[0]);
+    // Shared shade parameters affect the upper clouds without touching
+    // optical silhouettes, gutters, or weather-dependent placement.
+    {
+        Settings flat=s;flat.cumulusContrast=0.f;flat.cumulusRimStrength=0.f;
+        billboards::Atlas unlit;for(auto& p:unlit.pixels)p.resize(billboards::AtlasSize*billboards::AtlasSize,{43,43,43,17});
+        upper::Field other;other.bake(flat,unlit);CHECK(other.ready);
+        double lum[3]{},weight[3]{};
+        for(int variant=0;variant<upper::Variants;++variant)for(int v=0;v<upper::Views;++v) {
+            const int slot=upper::FirstSlot+variant*upper::Views+v;
+            const int ox=slot%(upper::AtlasSize/upper::Tile)*upper::Tile,oy=slot/(upper::AtlasSize/upper::Tile)*upper::Tile;
+            for(int y=0;y<upper::Tile;++y)for(int x=0;x<upper::Tile;++x) {
+                const auto i=std::size_t(oy+y)*upper::AtlasSize+ox+x;
+                const auto p=atlas.pixels[0][i],q=unlit.pixels[0][i];
+                CHECK(p.a==q.a&&(!q.a||q.r==255));
+                if(variant<6){lum[v]+=p.r*p.a;weight[v]+=p.a;}
+            }
+        }
+        CHECK(weight[0]>0&&weight[2]>0&&lum[2]/weight[2]>lum[0]/weight[0]+18.);
+        CHECK(std::memcmp(other.bounds.data(),field.bounds.data(),sizeof(field.bounds))==0);
+        std::cout<<"Upper optical lighting: brighter tops, contrast setting, unchanged alpha bounds\n";
+    }
     for(const auto& c:field.cells) {
         CHECK(c.variant<upper::Variants);
         if(c.variant>=3)CHECK(c.height<.42f);

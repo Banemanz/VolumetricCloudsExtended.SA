@@ -74,6 +74,21 @@ struct Field {
                 }
             }
             const float extinction=variant>=6?1.6f:2.7f;
+            // A small optical enclosure estimate at each lobe's centre.
+            // Neighbouring lobes above it obscure skylight, rather than
+            // painting a fixed diagonal highlight onto every sprite.
+            std::array<float,9> exposure{};
+            for(unsigned i=0;i<lobes.size();++i) {
+                const auto& l=lobes[i];float shadow=0.f;
+                for(unsigned j=0;j<lobes.size();++j)if(j!=i) {
+                    const auto& o=lobes[j];
+                    const float dx=(l.p.x-o.p.x)/(l.r.x+o.r.x);
+                    const float dy=(l.p.y-o.p.y)/(l.r.y+o.r.y);
+                    const float above=sat((o.p.z+.6f*o.r.z-l.p.z)/(l.r.z+o.r.z));
+                    shadow+=above*smooth(1.f-dx*dx-dy*dy)*.35f;
+                }
+                exposure[i]=1.f/(1.f+shadow);
+            }
             for(int v=0;v<Views;++v) {
                 const int slot=FirstSlot+variant*Views+v,ox=slot%(AtlasSize/Tile)*Tile,oy=slot/(AtlasSize/Tile)*Tile;
                 auto& bound=bounds[variant*Views+v];bound={};
@@ -82,21 +97,29 @@ struct Field {
                     if(x>0&&y>0&&x<Tile-1&&y<Tile-1) {
                         const float sx=(2.f*(x+.5f-1)/(Tile-2)-1.f),sy=1.f-2.f*(y+.5f-1)/(Tile-2);
                         float tau=0,illumination=0;
-                        for(const auto& l:lobes) {
+                        for(unsigned i=0;i<lobes.size();++i) {
+                            const auto& l=lobes[i];
                             const float a=(sx-l.p.x)/l.r.x;
                             const float b=v==1?(sy-l.p.z)/l.r.z:((v==0?-sy:sy)-l.p.y)/l.r.y;
                             const float q=1.f-a*a-b*b;
                             if(q<=0)continue;
                             // Rounded optical edges. Exact transparent texels
                             // retain a gutter on every tile, even when filtered.
-                            const float chord=q*std::sqrt(q)*(v==1?l.r.y:l.r.z)*extinction;
-                            const float shade=clamp(.72f+.17f*(v==0?-1.f:v==2?1.f:sy)+.08f*a+.08f*b,.42f,1.f);
+                            const float root=std::sqrt(q);
+                            const float chord=q*root*(v==1?l.r.y:l.r.z)*extinction;
+                            const float facing=.5f+.5f*(v==0?-root:v==2?root:b);
+                            const float sky=.60f+.40f*exposure[i];
+                            const float shade=variant>=6?clamp(.84f+.11f*facing+s.cumulusRimStrength*.047f*(1.f-q),.50f,1.f):
+                                clamp(.53f+.25f*facing+.20f*sky+s.cumulusRimStrength*.0706f*(1.f-q),.42f,1.f);
                             tau+=chord;illumination+=chord*shade;
                         }
                         if(tau>0.f) {
                             const float edge=smooth((.99f-std::max(std::abs(sx),std::abs(sy)))/.17f);
                             const auto alpha=canopy::byte((1.f-std::exp(-tau))*edge*255.f);
-                            const auto grey=canopy::byte(255.f*illumination/tau);
+                            const float shadow=variant>=6?.025f:.085f;
+                            const float shaded=illumination/tau-shadow*tau/(1.f+tau);
+                            const float shade=clamp(mix(1.f,shaded,s.cumulusContrast/.65f),.42f,1.f);
+                            const auto grey=canopy::byte(255.f*shade);
                             pixel={grey,grey,grey,alpha};
                             if(alpha)bound=billboards::Atlas::unite(bound,{std::uint8_t(std::max(1,x-1)),
                                 std::uint8_t(std::max(1,y-1)),std::uint8_t(std::min(Tile-1,x+2)),std::uint8_t(std::min(Tile-1,y+2))});

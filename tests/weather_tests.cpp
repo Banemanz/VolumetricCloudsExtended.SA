@@ -52,6 +52,14 @@ int main() {
     CHECK(lightning.bright.r==255 && lightning.bright.g==255 && lightning.bright.b==255);
     const auto dawn=canopy::liveLighting(s,noon,{-.8f,-.5f,.15f},sunny);
     CHECK(banks::bankLight(dawn,sunny).r<dawn.bright.r*.85f);
+    const Palette sunset{{156,220,225},{255,170,90},{},{}};
+    const auto golden=canopy::liveLighting(s,sunset,{-.8f,-.5f,.15f},sunny);
+    const auto goldenNoon=canopy::liveLighting(s,sunset,sun,sunny);
+    const auto goldenStorm=canopy::liveLighting(s,sunset,{-.8f,-.5f,.15f},rainy);
+    CHECK(golden.bright.r-golden.bright.b>dawn.bright.r-dawn.bright.b+15.f);
+    CHECK(std::abs(goldenNoon.bright.r-goldenNoon.bright.b)<.1f);
+    CHECK(goldenStorm.bright.r-goldenStorm.bright.b<golden.bright.r-golden.bright.b);
+    CHECK(golden.bright.r>=golden.bright.g&&golden.bright.g>=golden.bright.b);
     CHECK(banks::bankLight(light,sunny).r>light.bright.r*.85f);
     CHECK(close(banks::bankLight(n,rainy).r,n.bright.r));
     CHECK(banks::bankLight(lightning,flash).r==255);

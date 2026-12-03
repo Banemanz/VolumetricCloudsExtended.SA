@@ -8,7 +8,7 @@
 // The periodic world schematic is immutable. Weather changes blend its two
 // baked endpoints and wind shifts coordinates; neither requires disk writes.
 namespace vc::cache {
-constexpr std::uint32_t Version=5; // weather-shaped density and directional atlas
+constexpr std::uint32_t Version=6; // multi-direction sky exposure and cloud lighting
 static_assert(sizeof(canopy::Pixel)==4);
 struct Hash {
     std::uint64_t value=14695981039346656037ull;
